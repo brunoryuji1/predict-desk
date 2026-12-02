@@ -8,6 +8,7 @@ import { config } from "./config";
 import { DeskError, describeError, getSecure, withTimings, type Timing } from "./poly";
 import { findMarketByAsset } from "./markets";
 import { refreshAccount } from "./account";
+import { refreshOpenOrders } from "./openOrders";
 import { log } from "./log";
 
 export type OrderRequest = {
@@ -16,8 +17,9 @@ export type OrderRequest = {
   side: "BUY" | "SELL";
   amount?: number; // USD (compra)
   shares?: number; // shares (venda / cashout)
-  limitPrice: number; // pior preço aceitável (0–1)
-  orderType?: "FAK" | "FOK";
+  limitPrice: number; // pior preço aceitável (0–1); em LIMIT é o preço da ordem
+  // FAK/FOK = a mercado com preço limite. LIMIT = ordem que fica no book (GTC, post-only: nunca cruza o spread).
+  orderType?: "FAK" | "FOK" | "LIMIT";
 };
 
 export type OrderResult = {
@@ -28,6 +30,8 @@ export type OrderResult = {
   filledShares?: number;
   spent?: number;
   avgPrice?: number;
+  limitShares?: number; // ordem limite: shares colocadas no book
+  limitPrice?: number;
   error?: string;
   code?: string;
   ms: number;
@@ -50,6 +54,7 @@ const FRIENDLY: [RegExp, string][] = [
   [/fok|fully filled|not filled|no match|insufficient liquidity/i, "Sem liquidez no preço limite (nada executado)"],
   [/closed|not accepting|inactive|resolved/i, "Mercado fechado para ordens"],
   [/tick/i, "Preço fora do tick do mercado"],
+  [/post.?only|cross/i, "O preço já cruzou o spread (ordem limite não executa a mercado)"],
   [/rate.?limit|429/i, "Limite de requisições da Polymarket atingido; tente em instantes"],
   [/min(imum)? (size|amount)|too small/i, "Valor abaixo do mínimo do mercado"],
 ];
@@ -64,6 +69,7 @@ function validate(r: OrderRequest) {
   if (!r.clientId || !r.assetId) throw new DeskError("BAD_REQUEST", "clientId e assetId são obrigatórios");
   if (r.side !== "BUY" && r.side !== "SELL") throw new DeskError("BAD_REQUEST", "side inválido");
   if (!(r.limitPrice > 0 && r.limitPrice < 1)) throw new DeskError("BAD_REQUEST", "Preço limite inválido");
+  if (r.orderType === "LIMIT" && r.side !== "BUY") throw new DeskError("BAD_REQUEST", "Ordem limite só para compra");
   if (r.side === "BUY") {
     if (!(r.amount && r.amount > 0)) throw new DeskError("BAD_REQUEST", "Valor da compra inválido");
     if (r.amount > config.maxOrderUsd)
@@ -83,6 +89,9 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
     const market = findMarketByAsset(r.assetId);
     const tick = market?.tickSize ?? 0.01;
     const orderType = r.orderType === "FOK" ? OrderType.FOK : OrderType.FAK;
+    const builder = config.builderCode ? { builderCode: config.builderCode } : {};
+
+    if (r.orderType === "LIMIT") return await executeLimit(r, tick, t0, builder);
 
     const { result, timings } = await withTimings(() =>
       r.side === "BUY"
@@ -92,7 +101,7 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
             amount: r.amount!,
             maxPrice: roundToTick(r.limitPrice, tick, "up"),
             orderType,
-            ...(config.builderCode ? { builderCode: config.builderCode } : {}),
+            ...builder,
           })
         : client.placeMarketOrder({
             assetId: r.assetId,
@@ -100,7 +109,7 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
             shares: r.shares!,
             minPrice: roundToTick(r.limitPrice, tick, "down"),
             orderType,
-            ...(config.builderCode ? { builderCode: config.builderCode } : {}),
+            ...builder,
           }),
     );
     const ms = +(performance.now() - t0).toFixed(1);
@@ -136,6 +145,37 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
     log.warn(`ORDEM FALHOU ${code}: ${msg} (${ms}ms)`);
     return { clientId: r.clientId, ok: false, code, error: friendly(msg), ms, timings: [] };
   }
+}
+
+/** Compra limitada que fica no book (GTC + post-only). Se cruzaria o spread, é rejeitada em vez de executar. */
+async function executeLimit(r: OrderRequest, tick: number, t0: number, builder: object): Promise<OrderResult> {
+  const client = getSecure();
+  const price = roundToTick(r.limitPrice, tick, "down");
+  const size = Math.floor((r.amount! / price) * 100) / 100;
+  if (!(size > 0)) throw new DeskError("BAD_REQUEST", "Quantidade inválida");
+  const { result, timings } = await withTimings(() =>
+    client.placeLimitOrder({ assetId: r.assetId, side: OrderSide.BUY, price, size, postOnly: true, ...builder }),
+  );
+  const ms = +(performance.now() - t0).toFixed(1);
+  refreshOpenOrders();
+  refreshAccount();
+  if (!result.ok) {
+    log.warn(`LIMITE REJEITADA ${r.assetId.slice(0, 10)}… ${result.code}: ${result.message} (${ms}ms)`);
+    return { clientId: r.clientId, ok: false, code: String(result.code), error: friendly(result.message), ms, timings };
+  }
+  log.info(`LIMITE BUY ${size} sh @ ${price} ${result.status} em ${ms}ms`);
+  return {
+    clientId: r.clientId,
+    ok: true,
+    orderId: String(result.orderId),
+    status: String(result.status),
+    filledShares: Number(result.takingAmount) || 0,
+    spent: Number(result.makingAmount) || 0,
+    limitShares: size,
+    limitPrice: price,
+    ms,
+    timings,
+  };
 }
 
 export function placeOrder(r: OrderRequest): Promise<OrderResult> {

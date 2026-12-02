@@ -11,6 +11,7 @@ import { getAccount, onAccountChanged, refreshAccount, startAccountLoop } from "
 import { getHolders } from "./holders";
 import { placeOrder, startWarmLoop, warmMarket, type OrderRequest } from "./orders";
 import { onUserEvent, startUserStream, userStreamUp } from "./userStream";
+import { cancel, getOpenOrders, onOpenOrdersChanged, startOpenOrdersLoop } from "./openOrders";
 
 // ---------- token local ----------
 mkdirSync(config.secretsDir, { recursive: true });
@@ -58,6 +59,7 @@ const status = () => ({ ...secureStatus(), clobRttMs: Math.round(clobRtt), userS
 onEventsChanged((e) => broadcast("events", e));
 onAccountChanged((a) => broadcast("account", a));
 onUserEvent((e) => broadcast("user", e));
+onOpenOrdersChanged((o) => broadcast("orders", o));
 setInterval(() => broadcast("status", status()), 5_000);
 
 // ---------- estáticos (build do frontend) ----------
@@ -110,6 +112,11 @@ const server = Bun.serve<WsData>({
         warmMarket(assetIds ?? []).catch(() => {});
         return json({ ok: true });
       }
+      if (p === "/api/open-orders") return json(getOpenOrders());
+      if (p === "/api/cancel" && req.method === "POST") {
+        const body = (await req.json()) as { orderId?: string; assetId?: string };
+        return json(await cancel(body));
+      }
       if (p === "/api/order" && req.method === "POST") {
         const body = (await req.json()) as OrderRequest;
         return json(await placeOrder(body));
@@ -127,6 +134,7 @@ const server = Bun.serve<WsData>({
       send(ws, "status", status());
       send(ws, "events", listEvents());
       send(ws, "account", getAccount());
+      send(ws, "orders", getOpenOrders());
     },
     message(ws, msg) {
       if (msg === "ping") ws.send("pong");
@@ -146,4 +154,5 @@ if (secureStatus().authenticated) {
   startAccountLoop();
   startUserStream();
   startWarmLoop();
+  startOpenOrdersLoop();
 }

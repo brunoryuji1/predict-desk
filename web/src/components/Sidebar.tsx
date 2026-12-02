@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { events, type DeskEvent } from "../api";
-import { openPanel, persist, prefs, setPrefs } from "../state";
+import { MAX_PANELS, openPanel, persist, prefs, setPrefs } from "../state";
 import { boLabel, fStart, sportLabel } from "../format";
 
 function defaultMarket(e: DeskEvent) {
@@ -63,7 +63,7 @@ export function Sidebar() {
         </For>
       </div>
       <div class="section-title">
-        Partidas <span class="muted">{filtered().length} · {prefs.desk.length}/3 na mesa</span>
+        Partidas <span class="muted">{filtered().length} · {prefs.desk.length}/{MAX_PANELS} na mesa</span>
       </div>
       <div class="matches">
         <For each={filtered()} fallback={<div class="muted small pad">Nenhuma partida aberta.</div>}>

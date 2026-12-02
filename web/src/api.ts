@@ -55,6 +55,17 @@ export type Status = {
   clobRttMs: number;
   userStream: boolean;
 };
+export type OpenOrder = {
+  id: string;
+  assetId: string;
+  conditionId: string;
+  side: string;
+  price: number;
+  size: number;
+  matched: number;
+  remaining: number;
+  createdAt: string;
+};
 export type Holder = { wallet: string; name: string; amount: number; avgPrice: number | null; value: number | null; pnl: number | null };
 export type OrderResult = {
   clientId: string;
@@ -64,6 +75,8 @@ export type OrderResult = {
   filledShares?: number;
   spent?: number;
   avgPrice?: number;
+  limitShares?: number;
+  limitPrice?: number;
   error?: string;
   code?: string;
   ms: number;
@@ -74,6 +87,7 @@ const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="desk-token"]')
 
 export const [events, setEvents] = createStore<DeskEvent[]>([]);
 export const [account, setAccount] = createStore<Account>({ cash: 0, portfolio: 0, positions: [], updatedAt: 0 });
+export const [openOrders, setOpenOrders] = createSignal<OpenOrder[]>([]);
 export const [status, setStatus] = createSignal<Status | null>(null);
 export const [serverUp, setServerUp] = createSignal(false);
 
@@ -102,8 +116,10 @@ export const api = {
     amount?: number;
     shares?: number;
     limitPrice: number;
-    orderType: "FAK" | "FOK";
+    orderType: "FAK" | "FOK" | "LIMIT";
   }) => req<OrderResult>(`/api/order`, { method: "POST", body: JSON.stringify(o) }),
+  cancel: (c: { orderId?: string; assetId?: string }) =>
+    req<{ canceled?: string[]; ms: number }>(`/api/cancel`, { method: "POST", body: JSON.stringify(c) }),
 };
 
 // ---------- WS do servidor local ----------
@@ -123,6 +139,7 @@ function connect() {
     if (type === "events") setEvents(reconcile(data as DeskEvent[], { key: "id" }));
     else if (type === "account") setAccount(reconcile(data as Account, { key: "assetId" }));
     else if (type === "status") setStatus(data as Status);
+    else if (type === "orders") setOpenOrders(data as OpenOrder[]);
     else if (type === "user") for (const l of userListeners) l(data);
   };
   ws.onclose = () => {

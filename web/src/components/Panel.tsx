@@ -1,7 +1,7 @@
 import { createEffect, createMemo, For, on, onCleanup, Show } from "solid-js";
 import { api, events, status } from "../api";
 import { subscribe } from "../marketWs";
-import { closePanel, openPanel, persist, prefs, setPrefs } from "../state";
+import { closePanel, openPanel, persist, prefs, setHoverPanel, setPrefs, setStake, stakeOf } from "../state";
 import { boLabel, sportLabel } from "../format";
 import { Ladder } from "./Ladder";
 import { Holders } from "./Holders";
@@ -28,6 +28,8 @@ export function Panel(props: { eventId: string; marketId: string }) {
     ),
   );
 
+  const stake = () => stakeOf(props.eventId);
+  const mode = () => prefs.panelMode[props.eventId] ?? "market";
   const tradable = () => !!status()?.tradingEnabled && !!market()?.acceptingOrders;
 
   return (
@@ -43,7 +45,11 @@ export function Panel(props: { eventId: string; marketId: string }) {
       }
     >
       {(e) => (
-        <article class="panel">
+        <article
+          class="panel"
+          onMouseEnter={() => setHoverPanel(props.eventId)}
+          onMouseLeave={() => setHoverPanel((h) => (h === props.eventId ? null : h))}
+        >
           <div class="panel-top">
             <select
               class="market-select"
@@ -73,22 +79,16 @@ export function Panel(props: { eventId: string; marketId: string }) {
                 type="number"
                 min="1"
                 step="1"
-                value={prefs.stake}
-                onInput={(x) => {
-                  setPrefs("stake", Number(x.currentTarget.value));
-                  persist();
-                }}
+                value={stake()}
+                onInput={(x) => setStake(props.eventId, Number(x.currentTarget.value))}
               />
             </label>
             <div class="presets">
               <For each={prefs.presets}>
                 {(v, i) => (
                   <button
-                    classList={{ active: prefs.stake === v }}
-                    onClick={() => {
-                      setPrefs("stake", v);
-                      persist();
-                    }}
+                    classList={{ active: stake() === v }}
+                    onClick={() => setStake(props.eventId, v)}
                     title={`Atalho: ${i() + 1}`}
                   >
                     {v}
@@ -98,15 +98,21 @@ export function Panel(props: { eventId: string; marketId: string }) {
             </div>
             <select
               class="otype"
-              value={prefs.orderType}
+              value={mode() === "limit" ? "LIMIT" : prefs.orderType}
               onChange={(x) => {
-                setPrefs("orderType", x.currentTarget.value as "FAK" | "FOK");
+                const v = x.currentTarget.value;
+                if (v === "LIMIT") setPrefs("panelMode", props.eventId, "limit");
+                else {
+                  setPrefs("panelMode", props.eventId, "market");
+                  setPrefs("orderType", v as "FAK" | "FOK");
+                }
                 persist();
               }}
-              title="FAK: executa o que der e cancela o resto. FOK: tudo ou nada."
+              title="Market: compra a mercado (FAK executa o que der; FOK tudo ou nada). Limit: ordem que fica no book."
             >
-              <option value="FAK">Market (FAK)</option>
-              <option value="FOK">Tudo ou nada (FOK)</option>
+              <option value="FAK">Market</option>
+              <option value="FOK">Market FOK</option>
+              <option value="LIMIT">Limit</option>
             </select>
           </div>
 
@@ -123,7 +129,7 @@ export function Panel(props: { eventId: string; marketId: string }) {
                 <div class="ladders" style={{ "--cols": m().assetIds.length }}>
                   <For each={m().assetIds}>
                     {(id, i) => (
-                      <Ladder assetId={id} outcome={m().outcomes[i()]} idx={i()} tick={m().tickSize} disabled={!tradable()} />
+                      <Ladder assetId={id} outcome={m().outcomes[i()]} idx={i()} tick={m().tickSize} mode={mode()} stake={stake()} disabled={!tradable()} />
                     )}
                   </For>
                 </div>

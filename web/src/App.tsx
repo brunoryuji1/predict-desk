@@ -1,7 +1,7 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { account, serverUp, status } from "./api";
 import { connState, lagMs, pingMs } from "./marketWs";
-import { persist, prefs, setPrefs, toasts } from "./state";
+import { persist, prefs, setPrefs, toasts, hoverPanel, setStake } from "./state";
 import { fUsd } from "./format";
 import { Sidebar } from "./components/Sidebar";
 import { Panel } from "./components/Panel";
@@ -40,17 +40,26 @@ function Health() {
 export function App() {
   const [showPositions, setShowPositions] = createSignal(false);
 
-  // Atalhos: 1–4 = preset de stake. Esc fecha a gaveta de posições.
+  const setMenu = (v: boolean) => {
+    setPrefs("menuOpen", v);
+    persist();
+  };
+
+  // Atalhos: 1–4 = preset de stake da mesa sob o mouse. M abre/fecha o menu de partidas. P abre as posições. Esc fecha gavetas.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
       const n = Number(e.key);
       if (n >= 1 && n <= prefs.presets.length) {
-        setPrefs("stake", prefs.presets[n - 1]);
-        persist();
+        const panel = hoverPanel();
+        if (panel) setStake(panel, prefs.presets[n - 1]);
       }
-      if (e.key === "Escape") setShowPositions(false);
+      if (e.key === "Escape") {
+        setShowPositions(false);
+        setMenu(false);
+      }
       if (e.key.toLowerCase() === "p") setShowPositions((v) => !v);
+      if (e.key.toLowerCase() === "m") setMenu(!prefs.menuOpen);
     };
     addEventListener("keydown", onKey);
     onCleanup(() => removeEventListener("keydown", onKey));
@@ -59,10 +68,20 @@ export function App() {
   return (
     <div class="app">
       <header class="topbar">
-        <div class="brand">
-          <span class="logo-mark">⌁</span> predict <span class="tab">Mesa</span>
+        <div class="top-left">
+          <button
+            class="menu-btn"
+            classList={{ active: prefs.menuOpen }}
+            onClick={() => setMenu(!prefs.menuOpen)}
+            title="Partidas (atalho: M)"
+            aria-label="Abrir menu de partidas"
+          >
+            ☰
+          </button>
+          <div class="brand">
+            <span class="logo-mark">⌁</span> predict <span class="tab">Mesa</span>
+          </div>
         </div>
-        <Health />
         <div class="money">
           <div>
             <small>Portfólio</small>
@@ -76,14 +95,22 @@ export function App() {
             Posições ({account.positions.length})
           </button>
         </div>
+        <Health />
       </header>
       <Show when={status()?.error}>
         <div class="banner">Conta: {status()!.error}</div>
       </Show>
       <div class="body">
-        <Sidebar />
+        <Show when={prefs.menuOpen}>
+          <div class="menu-scrim" onClick={() => setMenu(false)} />
+          <Sidebar />
+        </Show>
         <main class="desk">
-          <For each={prefs.desk} fallback={<div class="empty-desk">Escolha uma partida à esquerda para abrir na mesa.</div>}>
+          <For each={prefs.desk} fallback={
+              <div class="empty-desk">
+                <button class="btn" onClick={() => setMenu(true)}>☰ Escolher partidas</button>
+              </div>
+            }>
             {(d) => <Panel eventId={d.eventId} marketId={d.marketId} />}
           </For>
         </main>

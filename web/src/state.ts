@@ -6,18 +6,24 @@ const LS = "predict-desk:v1";
 type Persisted = {
   desk: { eventId: string; marketId: string }[];
   presets: number[];
-  stake: number;
+  stake: number; // legado; o stake agora é por mesa (panelStake)
+  panelStake: Record<string, number>; // stake (USD) de cada mesa, por eventId
   slippageTicks: number;
   orderType: "FAK" | "FOK";
+  panelMode: Record<string, "market" | "limit">; // por partida (eventId)
+  menuOpen: boolean;
   sports: Record<string, boolean>;
   confirmBigOrders: number;
 };
 const defaults: Persisted = {
   desk: [],
-  presets: [10, 20, 40, 100],
-  stake: 10,
+  presets: [1, 2, 4, 10],
+  stake: 1,
+  panelStake: {},
   slippageTicks: 3,
   orderType: "FAK",
+  panelMode: {},
+  menuOpen: false,
   sports: {},
   confirmBigOrders: 200,
 };
@@ -26,7 +32,18 @@ try {
   saved = JSON.parse(localStorage.getItem(LS) ?? "{}");
 } catch {}
 
-export const [prefs, setPrefs] = createStore<Persisted>({ ...defaults, ...saved });
+// Presets fixos da mesa (não herdam valores antigos salvos no navegador).
+export const [prefs, setPrefs] = createStore<Persisted>({ ...defaults, ...saved, presets: defaults.presets });
+
+// ---------- stake por mesa ----------
+export const DEFAULT_STAKE = 1;
+export const stakeOf = (eventId: string) => prefs.panelStake[eventId] ?? DEFAULT_STAKE;
+export function setStake(eventId: string, v: number) {
+  setPrefs("panelStake", eventId, Number.isFinite(v) && v > 0 ? v : DEFAULT_STAKE);
+  persist();
+}
+/** Mesa sob o mouse (atalhos 1–4 mudam o stake só dela). */
+export const [hoverPanel, setHoverPanel] = createSignal<string | null>(null);
 
 let saveTimer: number | undefined;
 export function persist() {
@@ -34,7 +51,7 @@ export function persist() {
   saveTimer = window.setTimeout(() => localStorage.setItem(LS, JSON.stringify(prefs)), 200);
 }
 
-export const MAX_PANELS = 3;
+export const MAX_PANELS = 4;
 export function openPanel(eventId: string, marketId: string) {
   const i = prefs.desk.findIndex((d) => d.eventId === eventId);
   if (i >= 0) {
