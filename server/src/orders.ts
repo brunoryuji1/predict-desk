@@ -1,0 +1,162 @@
+// Envio de ordens com foco em latência e previsibilidade.
+// - Preço limite vem do book ao vivo do navegador: não gastamos uma ida extra para "estimar preço".
+// - Idempotência por clientId: clique duplo nunca vira ordem dupla.
+// - Cada ordem retorna a medição de tempo de cada chamada HTTP envolvida.
+import { OrderSide, OrderType } from "@polymarket/client";
+import { fetchTickSize } from "@polymarket/client/actions";
+import { config } from "./config";
+import { DeskError, describeError, getSecure, withTimings, type Timing } from "./poly";
+import { findMarketByAsset } from "./markets";
+import { refreshAccount } from "./account";
+import { log } from "./log";
+
+export type OrderRequest = {
+  clientId: string;
+  assetId: string;
+  side: "BUY" | "SELL";
+  amount?: number; // USD (compra)
+  shares?: number; // shares (venda / cashout)
+  limitPrice: number; // pior preço aceitável (0–1)
+  orderType?: "FAK" | "FOK";
+};
+
+export type OrderResult = {
+  clientId: string;
+  ok: boolean;
+  orderId?: string;
+  status?: string;
+  filledShares?: number;
+  spent?: number;
+  avgPrice?: number;
+  error?: string;
+  code?: string;
+  ms: number;
+  timings: Timing[];
+};
+
+const inflight = new Map<string, Promise<OrderResult>>();
+const recent = new Map<string, OrderResult>();
+
+function roundToTick(p: number, tick: number, dir: "up" | "down") {
+  const decimals = Math.max(0, Math.round(-Math.log10(tick)));
+  const n = p / tick;
+  const r = dir === "up" ? Math.ceil(n - 1e-9) : Math.floor(n + 1e-9);
+  const v = Math.min(1 - tick, Math.max(tick, r * tick));
+  return Number(v.toFixed(decimals));
+}
+
+const FRIENDLY: [RegExp, string][] = [
+  [/balance|allowance/i, "Saldo ou aprovação insuficiente"],
+  [/fok|fully filled|not filled|no match|insufficient liquidity/i, "Sem liquidez no preço limite (nada executado)"],
+  [/closed|not accepting|inactive|resolved/i, "Mercado fechado para ordens"],
+  [/tick/i, "Preço fora do tick do mercado"],
+  [/rate.?limit|429/i, "Limite de requisições da Polymarket atingido; tente em instantes"],
+  [/min(imum)? (size|amount)|too small/i, "Valor abaixo do mínimo do mercado"],
+];
+function friendly(msg: string) {
+  for (const [re, txt] of FRIENDLY) if (re.test(msg)) return `${txt} · ${msg}`;
+  return msg;
+}
+
+function validate(r: OrderRequest) {
+  if (!config.tradingEnabled)
+    throw new DeskError("TRADING_DISABLED", "Ordens reais desligadas (TRADING_ENABLED=0 no .dev.vars)", 403);
+  if (!r.clientId || !r.assetId) throw new DeskError("BAD_REQUEST", "clientId e assetId são obrigatórios");
+  if (r.side !== "BUY" && r.side !== "SELL") throw new DeskError("BAD_REQUEST", "side inválido");
+  if (!(r.limitPrice > 0 && r.limitPrice < 1)) throw new DeskError("BAD_REQUEST", "Preço limite inválido");
+  if (r.side === "BUY") {
+    if (!(r.amount && r.amount > 0)) throw new DeskError("BAD_REQUEST", "Valor da compra inválido");
+    if (r.amount > config.maxOrderUsd)
+      throw new DeskError("MAX_ORDER", `Acima do limite de segurança (US$ ${config.maxOrderUsd})`);
+  } else {
+    if (!(r.shares && r.shares > 0)) throw new DeskError("BAD_REQUEST", "Quantidade de shares inválida");
+    if (r.shares * r.limitPrice > config.maxOrderUsd * 4)
+      throw new DeskError("MAX_ORDER", "Venda acima do limite de segurança");
+  }
+}
+
+async function execute(r: OrderRequest): Promise<OrderResult> {
+  const t0 = performance.now();
+  try {
+    validate(r);
+    const client = getSecure();
+    const market = findMarketByAsset(r.assetId);
+    const tick = market?.tickSize ?? 0.01;
+    const orderType = r.orderType === "FOK" ? OrderType.FOK : OrderType.FAK;
+
+    const { result, timings } = await withTimings(() =>
+      r.side === "BUY"
+        ? client.placeMarketOrder({
+            assetId: r.assetId,
+            side: OrderSide.BUY,
+            amount: r.amount!,
+            maxPrice: roundToTick(r.limitPrice, tick, "up"),
+            orderType,
+            ...(config.builderCode ? { builderCode: config.builderCode } : {}),
+          })
+        : client.placeMarketOrder({
+            assetId: r.assetId,
+            side: OrderSide.SELL,
+            shares: r.shares!,
+            minPrice: roundToTick(r.limitPrice, tick, "down"),
+            orderType,
+            ...(config.builderCode ? { builderCode: config.builderCode } : {}),
+          }),
+    );
+    const ms = +(performance.now() - t0).toFixed(1);
+    refreshAccount();
+    if (!result.ok) {
+      log.warn(`ORDEM REJEITADA ${r.side} ${r.assetId.slice(0, 10)}… ${result.code}: ${result.message} (${ms}ms)`);
+      return { clientId: r.clientId, ok: false, code: String(result.code), error: friendly(result.message), ms, timings };
+    }
+    const making = Number(result.makingAmount);
+    const taking = Number(result.takingAmount);
+    const filledShares = r.side === "BUY" ? taking : making;
+    const spent = r.side === "BUY" ? making : taking;
+    log.info(
+      `ORDEM ${r.side} ${result.status} ${filledShares.toFixed(2)} sh por $${spent.toFixed(2)} em ${ms}ms [${timings
+        .map((t) => `${t.path} ${t.ms}ms`)
+        .join(", ")}]`,
+    );
+    return {
+      clientId: r.clientId,
+      ok: true,
+      orderId: String(result.orderId),
+      status: String(result.status),
+      filledShares,
+      spent,
+      avgPrice: filledShares > 0 ? spent / filledShares : undefined,
+      ms,
+      timings,
+    };
+  } catch (e) {
+    const ms = +(performance.now() - t0).toFixed(1);
+    const code = e instanceof DeskError ? e.code : ((e as any)?.name ?? "ERROR");
+    const msg = describeError(e);
+    log.warn(`ORDEM FALHOU ${code}: ${msg} (${ms}ms)`);
+    return { clientId: r.clientId, ok: false, code, error: friendly(msg), ms, timings: [] };
+  }
+}
+
+export function placeOrder(r: OrderRequest): Promise<OrderResult> {
+  const done = recent.get(r.clientId);
+  if (done) return Promise.resolve(done);
+  const running = inflight.get(r.clientId);
+  if (running) return running;
+  const p = execute(r).then((res) => {
+    inflight.delete(r.clientId);
+    recent.set(r.clientId, res);
+    setTimeout(() => recent.delete(r.clientId), 60_000);
+    return res;
+  });
+  inflight.set(r.clientId, p);
+  return p;
+}
+
+/** Pré-aquece metadados do mercado (tick, neg risk, fees) antes do primeiro clique. */
+export async function warmMarket(assetIds: string[]) {
+  const c = getSecure();
+  await Promise.allSettled(
+    assetIds.map((assetId) => fetchTickSize(c, { assetId })),
+  );
+}

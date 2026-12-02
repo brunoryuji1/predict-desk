@@ -1,0 +1,87 @@
+// Servidor de DEMONSTRAÇÃO (dados falsos) para testar a interface sem rede/chaves.
+// Uso: bun scripts/mock.ts  → abra http://127.0.0.1:8787 e, no console do navegador:
+//   localStorage.setItem("pd:marketWs", "ws://127.0.0.1:8787/mock-market"); location.reload()
+import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+
+const dist = resolve(import.meta.dir, "../web/dist");
+const A = ["111", "222"], B = ["333", "444"];
+const events = [
+  {
+    id: "e1", slug: "demo-aurora-playtime", title: "Dota 2: Aurora vs PlayTime (BO3) - DreamLeague Group Stage",
+    sport: "dota2", league: "DreamLeague", startTime: new Date().toISOString(), live: true, ended: false,
+    score: "000-000|1-0|Bo3", period: "2/3", teams: [{ name: "Aurora" }, { name: "PlayTime" }],
+    markets: [
+      { id: "m1", conditionId: "0xc1", question: "Match", group: "Vencedor da partida", type: "moneyline", outcomes: ["Aurora", "PlayTime"], assetIds: A, tickSize: 0.001, negRisk: false, acceptingOrders: true, version: "v1" },
+      { id: "m2", conditionId: "0xc2", question: "Game 2", group: "Game 2 Winner", type: "child_moneyline", outcomes: ["Aurora", "PlayTime"], assetIds: B, tickSize: 0.01, negRisk: false, acceptingOrders: true, version: "v1" },
+    ],
+  },
+  {
+    id: "e2", slug: "demo-synapse-v", title: "Dota 2: Team Synapse vs V (BO3) - Esports Pro Circuit",
+    sport: "dota2", league: "Esports Pro Circuit", startTime: new Date(Date.now() + 3600e3).toISOString(), live: false, ended: false,
+    score: null, period: null, teams: [{ name: "Team Synapse" }, { name: "V" }],
+    markets: [{ id: "m3", conditionId: "0xc3", question: "M", group: "Vencedor da partida", type: "moneyline", outcomes: ["Team Synapse", "V"], assetIds: ["555", "666"], tickSize: 0.01, negRisk: false, acceptingOrders: true, version: "v1" }],
+  },
+];
+const account = {
+  cash: 162.53, portfolio: 20.76, updatedAt: Date.now(),
+  positions: [
+    { assetId: "111", conditionId: "0xc1", title: "Aurora vs PlayTime", outcome: "Aurora", size: 15.87, avgPrice: 0.63, cost: 10, currentPrice: 0.84, value: 13.3, pnl: 3.3, redeemable: false },
+  ],
+};
+const mid: Record<string, number> = { "111": 0.84, "222": 0.161, "333": 0.55, "444": 0.46, "555": 0.5, "666": 0.51 };
+function book(id: string) {
+  const m = mid[id] ?? 0.5;
+  const lv = (k: number, s: number) => ({ price: (m + s * k * 0.001).toFixed(3), size: String(Math.round(50 + Math.random() * 1200)) });
+  return { event_type: "book", asset_id: id, timestamp: String(Date.now()), bids: [1, 2, 3, 4, 5, 6, 7, 8].map((k) => lv(k, -1)), asks: [0, 1, 2, 3, 4, 5, 6, 7].map((k) => lv(k, 1)) };
+}
+const html = () => readFileSync(resolve(dist, "index.html"), "utf8").replace("</head>", `<meta name="desk-token" content="demo"></head>`);
+const subs = new Set<any>();
+Bun.serve<{ kind: string; ids: Set<string> }>({
+  port: 8787, hostname: "127.0.0.1",
+  fetch(req, srv) {
+    const u = new URL(req.url);
+    if (u.pathname === "/mock-market") return srv.upgrade(req, { data: { kind: "mkt", ids: new Set() } }) ? undefined : new Response("x");
+    if (u.pathname === "/ws") return srv.upgrade(req, { data: { kind: "app", ids: new Set() } }) ? undefined : new Response("x");
+    if (u.pathname === "/api/holders")
+      return Response.json({
+        [u.searchParams.get("conditionId") === "0xc1" ? "111" : "333"]: [1, 2, 3, 4, 5, 6].map((i) => ({ wallet: "0x" + i, name: `holder${i}`, amount: 100000 / i, avgPrice: 0.7, value: 80000 / i, pnl: (i % 2 ? 1 : -1) * 5000 * i })),
+        [u.searchParams.get("conditionId") === "0xc1" ? "222" : "444"]: [1, 2, 3].map((i) => ({ wallet: "0x" + i, name: `0xF2${i}A19b`, amount: 15000 / i, avgPrice: 0.2, value: 3000 / i, pnl: 400000 / i })),
+      });
+    if (u.pathname === "/api/order") return Response.json({ clientId: "x", ok: true, status: "matched", filledShares: 11.9, spent: 10, avgPrice: 0.84, ms: 142, timings: [] });
+    if (u.pathname.startsWith("/api")) return Response.json({ ok: true });
+    const f = resolve(dist, "." + u.pathname);
+    if (u.pathname !== "/" && existsSync(f)) return new Response(Bun.file(f));
+    return new Response(html(), { headers: { "content-type": "text/html" } });
+  },
+  websocket: {
+    open(ws) {
+      if (ws.data.kind === "app") {
+        ws.send(JSON.stringify({ type: "status", data: { authenticated: true, error: null, wallet: "0xdemo", tradingEnabled: true, maxOrderUsd: 500, clobRttMs: 4, userStream: true } }));
+        ws.send(JSON.stringify({ type: "events", data: events }));
+        ws.send(JSON.stringify({ type: "account", data: account }));
+      } else subs.add(ws);
+    },
+    message(ws, msg) {
+      if (ws.data.kind !== "mkt") return;
+      if (msg === "PING") return ws.send("PONG");
+      const m = JSON.parse(String(msg));
+      for (const id of m.assets_ids ?? []) {
+        if (m.operation === "unsubscribe") ws.data.ids.delete(id);
+        else ws.data.ids.add(id);
+      }
+      if (m.operation !== "unsubscribe") ws.send(JSON.stringify((m.assets_ids ?? []).map(book)));
+    },
+    close(ws) { subs.delete(ws); },
+  },
+});
+// Mudanças de preço contínuas (~20/s) para observar a renderização.
+setInterval(() => {
+  for (const ws of subs)
+    for (const id of ws.data.ids) {
+      const m = mid[id] ?? 0.5;
+      const k = Math.floor(Math.random() * 8);
+      ws.send(JSON.stringify({ event_type: "price_change", timestamp: String(Date.now()), price_changes: [{ asset_id: id, side: "SELL", price: (m + k * 0.001).toFixed(3), size: String(Math.round(Math.random() * 1500)) }] }));
+    }
+}, 50);
+console.log("mock em http://127.0.0.1:8787");

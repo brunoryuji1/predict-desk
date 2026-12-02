@@ -1,0 +1,14 @@
+# Segredos: NUNCA versionar
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.env.example
+!.dev.vars.example
+
+node_modules/
+dist/
+.wrangler/
+*.log
+.DS_Store
+.secrets/

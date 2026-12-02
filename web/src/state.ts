@@ -1,0 +1,64 @@
+// Estado da interface: mesa (painéis abertos), preferências e notificações.
+import { createSignal } from "solid-js";
+import { createStore } from "solid-js/store";
+
+const LS = "predict-desk:v1";
+type Persisted = {
+  desk: { eventId: string; marketId: string }[];
+  presets: number[];
+  stake: number;
+  slippageTicks: number;
+  orderType: "FAK" | "FOK";
+  sports: Record<string, boolean>;
+  confirmBigOrders: number;
+};
+const defaults: Persisted = {
+  desk: [],
+  presets: [10, 20, 40, 100],
+  stake: 10,
+  slippageTicks: 3,
+  orderType: "FAK",
+  sports: {},
+  confirmBigOrders: 200,
+};
+let saved: Partial<Persisted> = {};
+try {
+  saved = JSON.parse(localStorage.getItem(LS) ?? "{}");
+} catch {}
+
+export const [prefs, setPrefs] = createStore<Persisted>({ ...defaults, ...saved });
+
+let saveTimer: number | undefined;
+export function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => localStorage.setItem(LS, JSON.stringify(prefs)), 200);
+}
+
+export const MAX_PANELS = 3;
+export function openPanel(eventId: string, marketId: string) {
+  const i = prefs.desk.findIndex((d) => d.eventId === eventId);
+  if (i >= 0) {
+    setPrefs("desk", i, { eventId, marketId });
+  } else {
+    const next = [{ eventId, marketId }, ...prefs.desk].slice(0, MAX_PANELS);
+    setPrefs("desk", next);
+  }
+  persist();
+}
+export function closePanel(eventId: string) {
+  setPrefs("desk", (d) => d.filter((x) => x.eventId !== eventId));
+  persist();
+}
+
+// ---------- toasts ----------
+export type Toast = { id: number; kind: "ok" | "err" | "info"; title: string; body?: string };
+const [toasts, setToasts] = createSignal<Toast[]>([]);
+export { toasts };
+let tid = 1;
+export function toast(kind: Toast["kind"], title: string, body?: string, ttl = 5000) {
+  const t = { id: tid++, kind, title, body };
+  setToasts((l) => [t, ...l].slice(0, 6));
+  setTimeout(() => setToasts((l) => l.filter((x) => x.id !== t.id)), ttl);
+}
+
+export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);

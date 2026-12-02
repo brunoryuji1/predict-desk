@@ -1,0 +1,13 @@
+{
+  "name": "predict-desk",
+  "private": true,
+  "scripts": {
+    "setup": "cd server && bun install && cd ../web && bun install && bun run build",
+    "start": "cd server && bun src/index.ts",
+    "dev": "cd server && bun --watch src/index.ts",
+    "dev:web": "cd web && bun run dev",
+    "build": "cd web && bun run build",
+    "typecheck": "cd server && bunx tsc --noEmit && cd ../web && bunx tsc --noEmit",
+    "mock": "bun scripts/mock.ts"
+  }
+}

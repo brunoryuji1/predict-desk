@@ -1,0 +1,135 @@
+// Comunicação com o servidor local: REST para ordens, WebSocket para estado (partidas, conta, fills).
+import { createSignal } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
+
+export type DeskMarket = {
+  id: string;
+  conditionId: string;
+  question: string;
+  group: string;
+  type: string;
+  outcomes: string[];
+  assetIds: string[];
+  tickSize: number;
+  negRisk: boolean;
+  acceptingOrders: boolean;
+  version: string;
+  line?: number;
+};
+export type DeskEvent = {
+  id: string;
+  slug: string;
+  title: string;
+  sport: string;
+  league: string;
+  startTime: string | null;
+  live: boolean;
+  ended: boolean;
+  score: string | null;
+  period: string | null;
+  teams: { name: string; logo?: string; color?: string; abbreviation?: string }[];
+  markets: DeskMarket[];
+};
+export type DeskPosition = {
+  assetId: string;
+  conditionId: string;
+  title: string;
+  outcome: string;
+  size: number;
+  avgPrice: number;
+  cost: number;
+  currentPrice: number;
+  value: number;
+  pnl: number;
+  redeemable: boolean;
+  eventSlug?: string;
+  lastAt?: number;
+};
+export type Account = { cash: number; portfolio: number; positions: DeskPosition[]; updatedAt: number };
+export type Status = {
+  authenticated: boolean;
+  error: string | null;
+  wallet: string | null;
+  tradingEnabled: boolean;
+  maxOrderUsd: number;
+  clobRttMs: number;
+  userStream: boolean;
+};
+export type Holder = { wallet: string; name: string; amount: number; avgPrice: number | null; value: number | null; pnl: number | null };
+export type OrderResult = {
+  clientId: string;
+  ok: boolean;
+  orderId?: string;
+  status?: string;
+  filledShares?: number;
+  spent?: number;
+  avgPrice?: number;
+  error?: string;
+  code?: string;
+  ms: number;
+  timings: { path: string; ms: number }[];
+};
+
+const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="desk-token"]')?.content ?? "";
+
+export const [events, setEvents] = createStore<DeskEvent[]>([]);
+export const [account, setAccount] = createStore<Account>({ cash: 0, portfolio: 0, positions: [], updatedAt: 0 });
+export const [status, setStatus] = createSignal<Status | null>(null);
+export const [serverUp, setServerUp] = createSignal(false);
+
+type UserListener = (e: any) => void;
+const userListeners = new Set<UserListener>();
+export const onUserEvent = (fn: UserListener) => (userListeners.add(fn), () => userListeners.delete(fn));
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(path, {
+    ...init,
+    headers: { "content-type": "application/json", "x-desk-token": TOKEN, ...(init?.headers ?? {}) },
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((body as any).error ?? `HTTP ${r.status}`);
+  return body as T;
+}
+
+export const api = {
+  holders: (conditionId: string) => req<Record<string, Holder[]>>(`/api/holders?conditionId=${conditionId}`),
+  warm: (assetIds: string[]) => req(`/api/warm`, { method: "POST", body: JSON.stringify({ assetIds }) }).catch(() => {}),
+  refreshAccount: () => req<Account>(`/api/account?refresh=1`).then((a) => setAccount(reconcile(a, { key: "assetId" }))),
+  order: (o: {
+    clientId: string;
+    assetId: string;
+    side: "BUY" | "SELL";
+    amount?: number;
+    shares?: number;
+    limitPrice: number;
+    orderType: "FAK" | "FOK";
+  }) => req<OrderResult>(`/api/order`, { method: "POST", body: JSON.stringify(o) }),
+};
+
+// ---------- WS do servidor local ----------
+let backoff = 300;
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws?t=${TOKEN}`);
+  let ping: number | undefined;
+  ws.onopen = () => {
+    backoff = 300;
+    setServerUp(true);
+    ping = window.setInterval(() => ws.readyState === 1 && ws.send("ping"), 15_000);
+  };
+  ws.onmessage = (ev) => {
+    if (ev.data === "pong") return;
+    const { type, data } = JSON.parse(ev.data);
+    if (type === "events") setEvents(reconcile(data as DeskEvent[], { key: "id" }));
+    else if (type === "account") setAccount(reconcile(data as Account, { key: "assetId" }));
+    else if (type === "status") setStatus(data as Status);
+    else if (type === "user") for (const l of userListeners) l(data);
+  };
+  ws.onclose = () => {
+    clearInterval(ping);
+    setServerUp(false);
+    setTimeout(connect, backoff);
+    backoff = Math.min(backoff * 2, 5_000);
+  };
+}
+connect();

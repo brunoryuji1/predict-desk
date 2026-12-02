@@ -1,0 +1,18 @@
+# Copie para .dev.vars e preencha. O .dev.vars NUNCA vai para o git.
+
+# Chave privada do signer (conta de e-mail/Magic na Polymarket)
+POLYMARKET_EMAIL_PRIVATE_KEY=
+# Endereço da carteira Polymarket (menu de perfil no polymarket.com)
+POLYMARKET_WALLET_ADDRESS=
+# Relayer API key (Settings → API Keys → Relayer). Opcional para operar; usado em operações gasless.
+POLYMARKET_EMAIL_RELAYER_KEY=
+# Endereço associado à relayer key (padrão: endereço do signer)
+# POLYMARKET_RELAYER_ADDRESS=
+# Builder code para atribuição de volume (opcional)
+# POLYMARKET_BUILDER_CODE=
+
+# 1 = permite ordens reais. Deixe 0 até validar a mesa.
+TRADING_ENABLED=0
+# Limite de segurança por ordem (USD)
+MAX_ORDER_USD=500
+# PORT=8787

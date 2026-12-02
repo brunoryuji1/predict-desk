@@ -1,0 +1,117 @@
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { account, serverUp, status } from "./api";
+import { connState, lagMs, pingMs } from "./marketWs";
+import { persist, prefs, setPrefs, toasts } from "./state";
+import { fUsd } from "./format";
+import { Sidebar } from "./components/Sidebar";
+import { Panel } from "./components/Panel";
+import { Positions } from "./components/Positions";
+
+function Health() {
+  const dot = (ok: boolean | null) => (ok == null ? "dot wait" : ok ? "dot ok" : "dot bad");
+  return (
+    <div class="health">
+      <span title="Servidor local">
+        <i class={dot(serverUp())} /> servidor
+      </span>
+      <span title="Autenticação Polymarket">
+        <i class={dot(status() ? status()!.authenticated : null)} /> conta
+      </span>
+      <span title="WebSocket de mercado (direto da Polymarket) · ping">
+        <i class={dot(connState() === "online" ? true : connState() === "offline" ? false : null)} /> book{" "}
+        {pingMs() != null ? `${pingMs()}ms` : ""}
+      </span>
+      <span title="Tempo de ida e volta servidor → CLOB">CLOB {status()?.clobRttMs ?? "–"}ms</span>
+      <Show when={lagMs() != null}>
+        <span title="Atraso estimado do último evento de book">lag {lagMs()}ms</span>
+      </Show>
+      <span title="Canal privado de ordens/fills">
+        <i class={dot(status() ? status()!.userStream : null)} /> fills
+      </span>
+      <Show when={status()}>
+        <span class={status()!.tradingEnabled ? "trading on" : "trading off"}>
+          {status()!.tradingEnabled ? "ORDENS LIGADAS" : "SOMENTE LEITURA"}
+        </span>
+      </Show>
+    </div>
+  );
+}
+
+export function App() {
+  const [showPositions, setShowPositions] = createSignal(false);
+
+  // Atalhos: 1–4 = preset de stake. Esc fecha a gaveta de posições.
+  onMount(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      const n = Number(e.key);
+      if (n >= 1 && n <= prefs.presets.length) {
+        setPrefs("stake", prefs.presets[n - 1]);
+        persist();
+      }
+      if (e.key === "Escape") setShowPositions(false);
+      if (e.key.toLowerCase() === "p") setShowPositions((v) => !v);
+    };
+    addEventListener("keydown", onKey);
+    onCleanup(() => removeEventListener("keydown", onKey));
+  });
+
+  return (
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="logo-mark">⌁</span> predict <span class="tab">Mesa</span>
+        </div>
+        <Health />
+        <div class="money">
+          <div>
+            <small>Portfólio</small>
+            <b>US$ {fUsd(account.portfolio + account.cash)}</b>
+          </div>
+          <div>
+            <small>Caixa</small>
+            <b>US$ {fUsd(account.cash)}</b>
+          </div>
+          <button class="btn" onClick={() => setShowPositions((v) => !v)} title="Atalho: P">
+            Posições ({account.positions.length})
+          </button>
+        </div>
+      </header>
+      <Show when={status()?.error}>
+        <div class="banner">Conta: {status()!.error}</div>
+      </Show>
+      <div class="body">
+        <Sidebar />
+        <main class="desk">
+          <For each={prefs.desk} fallback={<div class="empty-desk">Escolha uma partida à esquerda para abrir na mesa.</div>}>
+            {(d) => <Panel eventId={d.eventId} marketId={d.marketId} />}
+          </For>
+        </main>
+      </div>
+      <Show when={showPositions()}>
+        <div class="drawer">
+          <div class="drawer-head">
+            <b>Todas as posições</b>
+            <button class="icon" onClick={() => setShowPositions(false)}>✕</button>
+          </div>
+          <Positions />
+          <Show when={!account.positions.length}>
+            <div class="muted pad">Nenhuma posição aberta.</div>
+          </Show>
+        </div>
+      </Show>
+      <div class="toasts">
+        <For each={toasts()}>
+          {(t) => (
+            <div class={`toast ${t.kind}`}>
+              <b>{t.title}</b>
+              <Show when={t.body}>
+                <div>{t.body}</div>
+              </Show>
+            </div>
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
