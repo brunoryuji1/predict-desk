@@ -9,7 +9,7 @@ import { clobRtt, DeskError, initSecure, secureStatus, startKeepWarm } from "./p
 import { listEvents, onEventsChanged, startEventsLoop } from "./markets";
 import { getAccount, onAccountChanged, refreshAccount, startAccountLoop } from "./account";
 import { getHolders } from "./holders";
-import { placeOrder, warmMarket, type OrderRequest } from "./orders";
+import { placeOrder, startWarmLoop, warmMarket, type OrderRequest } from "./orders";
 import { onUserEvent, startUserStream, userStreamUp } from "./userStream";
 
 // ---------- token local ----------
@@ -145,4 +145,5 @@ await initSecure();
 if (secureStatus().authenticated) {
   startAccountLoop();
   startUserStream();
+  startWarmLoop();
 }

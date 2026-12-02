@@ -42,7 +42,9 @@ let events = new Map<string, DeskEvent>();
 let lastHash = "";
 const listeners = new Set<(evts: DeskEvent[]) => void>();
 
-export const WANTED = [/^dota/i, /^(cs2|csgo|cs|counter)/i, /^(lol|league)/i, /^valorant/i];
+// Códigos exatos da Gamma (/sports). Regex por nome pegava futebol ("League One") e críquete ("CSA T20").
+export const WANTED = new Set(["dota2", "cs2", "lol", "val"]);
+const ESPORTS_TAG = "64";
 
 function parseJsonArray(v: unknown): string[] {
   if (Array.isArray(v)) return v.map(String);
@@ -67,7 +69,7 @@ async function loadSports(): Promise<SportInfo[]> {
   if (sportsCache && Date.now() - sportsCache.at < 3_600_000) return sportsCache.list;
   const raw: any[] = await getJson(`${GAMMA}/sports`);
   const list: SportInfo[] = raw
-    .filter((s) => WANTED.some((re) => re.test(String(s.sport)) || re.test(String(s.name))))
+    .filter((s) => WANTED.has(String(s.sport)) && String(s.tags ?? "").split(",").includes(ESPORTS_TAG))
     .map((s) => ({
       sport: String(s.sport),
       name: String(s.name),
@@ -100,6 +102,10 @@ function normalizeMarket(m: any): DeskMarket | null {
     line: m.line != null ? Number(m.line) : undefined,
   };
 }
+
+const MATCH_TYPES = new Set(["moneyline", "child_moneyline"]);
+/** Só partidas: descarta mercados de "futuros"/curiosidade (ex.: "Will Faker win MVP in 2026?"). */
+const isMatch = (e: DeskEvent) => e.teams.length >= 2 || e.markets.some((m) => MATCH_TYPES.has(m.type));
 
 const TYPE_ORDER: Record<string, number> = { moneyline: 0, child_moneyline: 1, totals: 2, spreads: 3 };
 
@@ -143,7 +149,7 @@ async function fetchSportEvents(s: SportInfo): Promise<DeskEvent[]> {
     for (const e of r.value) {
       if (e.ended || e.closed) continue;
       const ev = normalizeEvent(e, s);
-      if (ev.markets.length) out.push(ev);
+      if (ev.markets.length && isMatch(ev)) out.push(ev);
     }
   }
   return out;

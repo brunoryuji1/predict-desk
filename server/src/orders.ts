@@ -3,7 +3,7 @@
 // - Idempotência por clientId: clique duplo nunca vira ordem dupla.
 // - Cada ordem retorna a medição de tempo de cada chamada HTTP envolvida.
 import { OrderSide, OrderType } from "@polymarket/client";
-import { fetchTickSize } from "@polymarket/client/actions";
+import { createMarketOrder } from "@polymarket/client/actions";
 import { config } from "./config";
 import { DeskError, describeError, getSecure, withTimings, type Timing } from "./poly";
 import { findMarketByAsset } from "./markets";
@@ -153,10 +153,43 @@ export function placeOrder(r: OrderRequest): Promise<OrderResult> {
   return p;
 }
 
+// ---------- pré-aquecimento ----------
+// O SDK monta cada ordem com um cache interno (assetId → conditionId → tick/negRisk/fees, válido por 10 min).
+// Cache frio = 2 idas extras ao CLOB (/markets-by-token + /clob-markets, ~130 ms) na hora do clique.
+// Para aquecer exatamente esse cache, criamos e assinamos uma ordem localmente SEM postar (nada vai ao book).
+const WARM_TTL_MS = 8 * 60_000; // re-aquece antes do cache do SDK expirar (10 min)
+const WARM_KEEP_MS = 3 * 60 * 60_000; // mantém aquecidos mercados pedidos nas últimas 3 h
+const warmRequested = new Map<string, number>(); // assetId → último pedido
+const warmedAt = new Map<string, number>();
+
+async function warmOne(assetId: string) {
+  const c = getSecure();
+  const t0 = performance.now();
+  const { timings } = await withTimings(() =>
+    createMarketOrder(c, { assetId, side: OrderSide.BUY, amount: 1, maxPrice: 0.5, orderType: OrderType.FAK }).catch(() => null),
+  );
+  warmedAt.set(assetId, Date.now());
+  if (timings.length) log.debug(`aquecido ${assetId.slice(0, 10)}… em ${(performance.now() - t0).toFixed(0)}ms`);
+}
+
 /** Pré-aquece metadados do mercado (tick, neg risk, fees) antes do primeiro clique. */
 export async function warmMarket(assetIds: string[]) {
-  const c = getSecure();
+  const now = Date.now();
+  for (const id of assetIds) warmRequested.set(id, now);
+  // Um asset por mercado já carrega o mercado inteiro, mas aquecer todos é barato (só assinatura local).
   await Promise.allSettled(
-    assetIds.map((assetId) => fetchTickSize(c, { assetId })),
+    assetIds.filter((id) => now - (warmedAt.get(id) ?? 0) > WARM_TTL_MS).map(warmOne),
   );
+}
+
+export function startWarmLoop() {
+  setInterval(() => {
+    const now = Date.now();
+    for (const [id, at] of warmRequested) {
+      if (now - at > WARM_KEEP_MS) {
+        warmRequested.delete(id);
+        warmedAt.delete(id);
+      } else if (now - (warmedAt.get(id) ?? 0) > WARM_TTL_MS) warmOne(id).catch(() => {});
+    }
+  }, 30_000);
 }

@@ -47,7 +47,8 @@ async function doRefresh() {
   if (pf.status === "fulfilled") next.portfolio = num(pf.value.value);
   if (posPage.status === "fulfilled") {
     next.positions = posPage.value.items
-      .filter((p) => num(p.currentSize) > 0.0001)
+      // Esconde apostas perdidas já resolvidas (valor zero, nada a resgatar).
+      .filter((p) => num(p.currentSize) > 0.0001 && !(p.redeemable && num(p.currentValue) <= 0))
       .map((p) => ({
         assetId: String(p.assetId),
         conditionId: String(p.conditionId),

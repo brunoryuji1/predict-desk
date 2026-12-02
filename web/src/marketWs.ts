@@ -227,13 +227,33 @@ function setLevels(map: Map<number, number>, levels: { price: string; size: stri
   }
 }
 
+// O relógio do PC raramente bate com o da Polymarket (ex.: 2 s atrasado dava "lag -2400ms").
+// Estimamos o desvio pelo menor atraso bruto visto numa janela móvel: esse mínimo ≈ desvio + meia ida (ping/2).
+// lag corrigido = atraso bruto − desvio estimado.
+const SKEW_WINDOW_MS = 120_000;
+let rawMinCur = Infinity;
+let rawMinPrev = Infinity;
+let windowStart = Date.now();
+function lagFromRaw(raw: number): number {
+  const now = Date.now();
+  if (now - windowStart > SKEW_WINDOW_MS) {
+    rawMinPrev = rawMinCur;
+    rawMinCur = Infinity;
+    windowStart = now;
+  }
+  if (raw < rawMinCur) rawMinCur = raw;
+  const base = Math.min(rawMinCur, rawMinPrev);
+  const halfPing = (pingMs() ?? 0) / 2;
+  return Math.round(raw - (base - halfPing));
+}
+
 function touch(b: Book, ts: unknown) {
   b.updatedAt = performance.now();
   const t = Number(ts);
   if (t > 0) {
     b.serverTs = t;
-    const lag = Date.now() - t;
-    if (lag > -5_000 && lag < 60_000) setLagMs(lag);
+    const raw = Date.now() - t;
+    if (raw > -60_000 && raw < 60_000) setLagMs(lagFromRaw(raw));
   }
 }
 
