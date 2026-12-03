@@ -223,3 +223,4 @@ table { border-collapse: collapse; width: 100%; }
 .toast.err { border-left-color: var(--bad); }
 .toast.info { border-left-color: var(--warn); }
 .toast div { color: var(--muted); margin-top: 2px; }
+.ladder-sub .sending { color: var(--warn); font-weight: 700; }

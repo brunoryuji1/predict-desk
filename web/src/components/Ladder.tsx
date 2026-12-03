@@ -39,6 +39,12 @@ export function Ladder(props: { assetId: string; outcome: string; idx: number; t
   const canceling = () => !!busy()[`cancel:${props.assetId}`];
   const rowBusy = (price: number) => (limit() ? !!busy()[`limit:${props.assetId}:${price}`] : buying());
 
+  // A compra é sempre um clique na odd: mostramos "enviando…" no topo enquanto a ordem não volta.
+  const sending = () =>
+    limit()
+      ? Object.entries(busy()).some(([k, v]) => v && k.startsWith(`limit:${props.assetId}:`))
+      : buying();
+
   const onRow = (price: number) =>
     limit()
       ? placeLimit(props.assetId, props.outcome, price, props.stake)
@@ -53,7 +59,9 @@ export function Ladder(props: { assetId: string; outcome: string; idx: number; t
         <span class="age muted" title="Segundos desde a última atualização do book">{age() ?? "–"}s</span>
       </header>
       <div class="ladder-sub">
-        <span class={book().ready ? "live" : "wait"}>{book().ready ? "● ao vivo" : "carregando…"}</span>
+        <Show when={!sending()} fallback={<span class="sending">enviando…</span>}>
+          <span class={book().ready ? "live" : "wait"}>{book().ready ? "● ao vivo" : "carregando…"}</span>
+        </Show>
         <Show
           when={mine().count}
           fallback={<span class="muted">{limit() ? `ask ${fOdd(book().ask)}` : `bid ${fOdd(book().bid)}`}</span>}
@@ -103,27 +111,6 @@ export function Ladder(props: { assetId: string; outcome: string; idx: number; t
           <div class="empty">{limit() ? "sem ordens de compra" : "sem ofertas"}</div>
         </Show>
       </div>
-      <Show
-        when={limit()}
-        fallback={
-          <button
-            class="buy-best"
-            disabled={props.disabled || buying() || book().ask == null}
-            onClick={() => buy(props.assetId, props.outcome, props.tick, props.stake)}
-          >
-            {buying() ? "enviando…" : `Comprar $${fUsd(props.stake)} @ ${fOdd(book().ask)}`}
-          </button>
-        }
-      >
-        <button
-          class="buy-best"
-          disabled={props.disabled || book().bid == null || rowBusy(book().bid ?? -1)}
-          title="Entra na fila do melhor preço de compra"
-          onClick={() => book().bid != null && placeLimit(props.assetId, props.outcome, book().bid!, props.stake)}
-        >
-          {`Limit $${fUsd(props.stake)} @ ${fOdd(book().bid)}`}
-        </button>
-      </Show>
     </section>
   );
 }
