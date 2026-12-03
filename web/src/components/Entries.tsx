@@ -1,7 +1,7 @@
 // Rodapé da mesa: entradas individuais (cada compra) de TODOS os mercados da partida, ordens abertas e cashout por entrada.
 // Não depende do mercado selecionado nem do modo Market/Limit: trocar um ou outro não esconde nem cancela nada.
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
-import { account, api, entriesVersion, openOrders, type DeskEntry, type DeskEvent, type DeskMarket, type OpenOrder } from "../api";
+import { account, api, entriesVersion, openOrders, status, type DeskEntry, type DeskEvent, type DeskMarket, type OpenOrder } from "../api";
 import { bestAsk, bestBid, subscribe, useBook } from "../marketWs";
 import { fCents, fLisbon, fLisbonTime, fOdd, fSigned, fUsd, sameLisbonDay } from "../format";
 import { busy, cancelOrders, cashoutEntry } from "../trade";
@@ -168,7 +168,9 @@ export function Entries(props: { event: DeskEvent }) {
     }
   }
   // Recarrega ao montar, quando os mercados da partida mudam e a cada fill avisado pelo servidor.
-  createEffect(on([cids, entriesVersion], () => load()));
+  // Também ao autenticar (após reiniciar o servidor a primeira consulta pode chegar antes do login).
+  const authed = () => !!status()?.authenticated;
+  createEffect(on([cids, entriesVersion, authed], () => load()));
   const timer = setInterval(load, REFRESH_MS);
   onCleanup(() => clearInterval(timer));
 
