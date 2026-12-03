@@ -9,7 +9,7 @@ import { clobRtt, DeskError, initSecure, secureStatus, startKeepWarm } from "./p
 import { listEvents, onEventsChanged, startEventsLoop } from "./markets";
 import { getAccount, onAccountChanged, refreshAccount, startAccountLoop } from "./account";
 import { getHolders } from "./holders";
-import { placeOrder, startWarmLoop, warmMarket, type OrderRequest } from "./orders";
+import { placeOrder, startWarmLoop, tokenBalance, warmMarket, type OrderRequest } from "./orders";
 import { onUserEvent, startUserStream, userStreamUp } from "./userStream";
 import { cancel, getOpenOrders, onOpenOrdersChanged, startOpenOrdersLoop } from "./openOrders";
 import { getEntries, invalidateEntries } from "./trades";
@@ -133,6 +133,11 @@ const server = Bun.serve<WsData>({
         const sideParam = (url.searchParams.get("side") ?? "BUY").toUpperCase();
         const side = sideParam === "ALL" || sideParam === "SELL" ? sideParam : "BUY";
         return json(await getEntries(ids, { side }));
+      }
+      if (p === "/api/balance") {
+        const id = url.searchParams.get("assetId");
+        if (!id) return json({ error: "assetId obrigatório" }, 400);
+        return json({ shares: await tokenBalance(id, 0) });
       }
       if (p === "/api/open-orders") return json(getOpenOrders());
       if (p === "/api/cancel" && req.method === "POST") {

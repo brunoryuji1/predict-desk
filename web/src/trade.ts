@@ -192,13 +192,38 @@ async function sellWithQuote(o: {
   assetId: string;
   outcome: string;
   market?: string;
-  shares: number;
-  cost: number; // custo das shares vendidas, para o P/L
-  note?: string; // aviso extra (ex.: entrada maior que o saldo em carteira)
+  shares: number; // shares pedidas (posição ou entrada); limitadas ao saldo real antes do modal
+  cost: number; // custo dessas shares pedidas, para o P/L
+  label?: string; // "A entrada" / "A posição", para o aviso de ajuste
   tick: number;
 }) {
   if (busy()[o.key] || busy()[`sell:${o.assetId}`]) return;
-  if (!(o.shares > 0)) return toast("err", "Nada a vender", "Não há shares deste lado em carteira");
+  // Saldo real do token (CLOB), não a lista de posições, que atualiza com atraso:
+  // evita tentar vender de novo shares já vendidas num cashout anterior.
+  mark(o.key, true);
+  let real: number;
+  try {
+    real = await api.tokenBalance(o.assetId);
+  } catch {
+    real = o.shares; // sem resposta: segue com o pedido; o servidor confere de novo no envio
+  } finally {
+    mark(o.key, false);
+  }
+  if (real < 0.01) {
+    api.refreshAccount().catch(() => {});
+    return toast(
+      "err",
+      "Nada a vender",
+      real > 0
+        ? `Essa posição já foi vendida. Sobrou ${real.toLocaleString("pt-PT", { maximumFractionDigits: 4 })} share, pequeno demais para vender.`
+        : "Essa posição já foi vendida.",
+    );
+  }
+  const want = o.shares;
+  o = { ...o, shares: Math.min(want, real), cost: want > 0 ? o.cost * (Math.min(want, real) / want) : 0 };
+  const note =
+    o.shares < want - 1e-6 ? `${o.label ?? "A posição"} mostrava ${fUsd(want)} sh, mas a carteira tem ${fUsd(o.shares)}: vende só isso.` : undefined;
+  if (busy()[o.key] || busy()[`sell:${o.assetId}`]) return;
   const off = subscribe([o.assetId]); // garante book ao vivo mesmo fora da mesa (ex.: gaveta de posições)
   let q: SaleQuote | null = null;
   try {
@@ -228,7 +253,7 @@ async function sellWithQuote(o: {
             { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: `Pior nível − ${prefs.slippageTicks} tick(s) de slippage` },
             { k: "Tipo", v: fType() },
           ],
-          warn: [o.note, short ? `O book só absorve ${fUsd(q.filled)} de ${fUsd(o.shares)} shares agora.` : ""].filter(Boolean).join(" ") || undefined,
+          warn: [note, short ? `O book só absorve ${fUsd(q.filled)} de ${fUsd(o.shares)} shares agora.` : ""].filter(Boolean).join(" ") || undefined,
           confirm: `Confirmar cashout · $${fUsd(q.usd)}`,
         };
       },
@@ -256,24 +281,21 @@ export function cashout(p: DeskPosition, tick = 0.01) {
   return sellWithQuote({ key: `sell:${p.assetId}`, assetId: p.assetId, outcome: p.outcome, market: p.title, shares: p.size, cost: p.cost, tick });
 }
 
-/** Cashout de uma entrada: vende min(shares da entrada, shares em carteira). */
+/** Cashout de uma entrada: vende min(shares da entrada, saldo real do token). */
 export function cashoutEntry(
   e: { id: string; assetId: string; outcome: string; shares: number; cost: number },
-  held: number,
+  _held: number, // lista de posições (pode estar atrasada); o limite real vem do saldo na CLOB
   tick = 0.01,
   market?: string,
 ) {
-  // Mesmo arredondamento do cashout de posição: shares cruas, o servidor/SDK ajusta a precisão.
-  const shares = Math.min(e.shares, held);
-  const capped = shares < e.shares - 1e-6;
   return sellWithQuote({
     key: `sellEntry:${e.id}`,
     assetId: e.assetId,
     outcome: e.outcome,
     market,
-    shares,
-    cost: e.shares > 0 ? e.cost * (shares / e.shares) : 0,
-    note: capped ? `A entrada tinha ${fUsd(e.shares)} sh, mas só há ${fUsd(held)} em carteira: vende no máximo isso.` : undefined,
+    shares: e.shares,
+    cost: e.cost,
+    label: "A entrada",
     tick,
   });
 }

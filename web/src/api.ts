@@ -128,6 +128,8 @@ export const api = {
     limitPrice: number;
     orderType: "FAK" | "FOK" | "LIMIT";
   }) => req<OrderResult>(`/api/order`, { method: "POST", body: JSON.stringify(o) }),
+  /** Shares que a carteira tem de verdade deste token (saldo na CLOB, não a lista de posições). */
+  tokenBalance: (assetId: string) => req<{ shares: number }>(`/api/balance?assetId=${encodeURIComponent(assetId)}`).then((r) => r.shares),
   cancel: (c: { orderId?: string; assetId?: string }) =>
     req<{ canceled?: string[]; ms: number }>(`/api/cancel`, { method: "POST", body: JSON.stringify(c) }),
   /** Entradas (fills de compra) da conta nos mercados informados. */

@@ -2,8 +2,8 @@
 // - Preço limite vem do book ao vivo do navegador: não gastamos uma ida extra para "estimar preço".
 // - Idempotência por clientId: clique duplo nunca vira ordem dupla.
 // - Cada ordem retorna a medição de tempo de cada chamada HTTP envolvida.
-import { OrderSide, OrderType } from "@polymarket/client";
-import { createMarketOrder } from "@polymarket/client/actions";
+import { AssetType, OrderSide, OrderType } from "@polymarket/client";
+import { createMarketOrder, fetchBalanceAllowance } from "@polymarket/client/actions";
 import { config } from "./config";
 import { DeskError, describeError, getSecure, withTimings, type Timing } from "./poly";
 import { findMarketByAsset } from "./markets";
@@ -58,6 +58,31 @@ const FRIENDLY: [RegExp, string][] = [
   [/rate.?limit|429/i, "Limite de requisições da Polymarket atingido; tente em instantes"],
   [/lower than the minimum|min(imum)? (size|amount)|too small/i, "Valor abaixo do mínimo do mercado"],
 ];
+// ---------- Saldo real do token (antes de vender) ----------
+// A lista de posições da data-api atualiza com atraso; o saldo do token na CLOB é o que a ordem vai checar.
+const balCache = new Map<string, { sh: number; at: number }>();
+/** Shares que a carteira tem de fato deste token (CLOB). Cache curto para o modal de cashout + envio. */
+export async function tokenBalance(assetId: string, maxAgeMs = 4_000): Promise<number> {
+  const hit = balCache.get(assetId);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.sh;
+  const r = await fetchBalanceAllowance(getSecure(), { assetId, assetType: AssetType.CONDITIONAL_V2 });
+  const sh = Number(r.balance) / 1e6;
+  balCache.set(assetId, { sh, at: Date.now() });
+  return sh;
+}
+const MIN_SELL = 0.01;
+const floor2 = (x: number) => Math.floor(x * 100 + 1e-9) / 100;
+const fSh = (x: number) => x.toLocaleString("pt-PT", { maximumFractionDigits: 4 });
+function nothingToSell(held: number) {
+  return new DeskError(
+    "NOTHING_TO_SELL",
+    held > 0
+      ? `Nada a vender: essa posição já foi vendida (sobrou ${fSh(held)} share, pequeno demais para vender)`
+      : "Nada a vender: essa posição já foi vendida",
+    409,
+  );
+}
+
 function friendly(msg: string) {
   for (const [re, txt] of FRIENDLY) if (re.test(msg)) return `${txt} · ${msg}`;
   return msg;
@@ -93,6 +118,22 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
 
     if (r.orderType === "LIMIT") return await executeLimit(r, tick, t0, builder);
 
+    // Venda: nunca pedir mais shares do que a carteira tem de verdade (evita vender duas vezes a mesma posição).
+    let shares = r.shares ?? 0;
+    if (r.side === "SELL") {
+      // Se a consulta falhar, segue com o pedido original (a CLOB ainda barra excesso).
+      const held = await tokenBalance(r.assetId).catch((e) => {
+        log.warn(`saldo do token indisponível: ${describeError(e)}`);
+        return Infinity;
+      });
+      if (held < MIN_SELL) throw nothingToSell(held);
+      if (shares > held) {
+        log.info(`VENDA ajustada ao saldo real: ${shares} → ${floor2(held)} sh`);
+        shares = floor2(held);
+      }
+      balCache.delete(r.assetId);
+    } else balCache.delete(r.assetId);
+
     const { result, timings } = await withTimings(() =>
       r.side === "BUY"
         ? client.placeMarketOrder({
@@ -106,7 +147,7 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
         : client.placeMarketOrder({
             assetId: r.assetId,
             side: OrderSide.SELL,
-            shares: r.shares!,
+            shares,
             minPrice: roundToTick(r.limitPrice, tick, "down"),
             orderType,
             ...builder,
