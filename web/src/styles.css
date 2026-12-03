@@ -206,6 +206,17 @@ table { border-collapse: collapse; width: 100%; }
 .positions td { padding: 6px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; vertical-align: middle; }
 .positions td:first-child { max-width: 150px; }
 .panel .positions { font-size: 11px; }
+/* "+" da tela de posições: coloca a partida na mesa (◉ = já está). */
+.positions td.pos-add-cell { width: 28px; padding-right: 0; }
+.pos-add {
+  width: 22px; height: 22px; padding: 0; border-radius: 5px; font-size: 14px; line-height: 1; cursor: pointer;
+  background: var(--bg3); border: 1px solid var(--line); color: var(--text);
+}
+.pos-add:hover:not(:disabled) { border-color: var(--accent, #6b8cff); color: var(--accent, #6b8cff); }
+.pos-add.on { color: var(--ok); font-size: 11px; }
+.pos-add:disabled { opacity: 0.35; cursor: default; }
+.panel.flash { animation: panel-flash 1.2s ease-out; }
+@keyframes panel-flash { 0%, 40% { box-shadow: 0 0 0 2px var(--accent, #6b8cff); } 100% { box-shadow: 0 0 0 0 transparent; } }
 .panel .positions td { padding: 3px 4px; }
 .drawer {
   position: fixed; right: 0; top: 43px; bottom: 0; width: 620px; background: var(--bg2);

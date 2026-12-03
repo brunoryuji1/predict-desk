@@ -1,5 +1,6 @@
 import { createMemo, createResource, For, Show } from "solid-js";
-import { account, api, entriesVersion, type DeskPosition } from "../api";
+import { account, api, entriesVersion, events, type DeskPosition } from "../api";
+import { MAX_PANELS, openPanel, prefs } from "../state";
 import { openEntries } from "../openEntries";
 import { bestBid, simulateSell, useBook } from "../marketWs";
 import { fOdd, fSigned, fUsd } from "../format";
@@ -22,7 +23,57 @@ function useFees(conditionIds: () => string[]) {
   return (assetId: string) => fees.latest?.[assetId] ?? 0;
 }
 
-function Row(props: { p: DeskPosition; tick: number; live: boolean; fee: number }) {
+/** Destaca a mesa da partida (rola até ela e pisca a borda). */
+export function focusPanel(eventId: string) {
+  requestAnimationFrame(() => {
+    const el = document.querySelector<HTMLElement>(`article.panel[data-event="${CSS.escape(eventId)}"]`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+    el.classList.remove("flash");
+    void el.offsetWidth; // reinicia a animação
+    el.classList.add("flash");
+  });
+}
+
+/** Botão "+": coloca a partida da posição na mesa (no mercado da posição) ou, se já estiver, foca a mesa existente. */
+function AddToDesk(props: { p: DeskPosition; onAdded?: () => void }) {
+  const found = createMemo(() => {
+    for (const e of events) {
+      const m = e.markets.find((x) => x.conditionId === props.p.conditionId);
+      if (m) return { eventId: e.id, marketId: m.id };
+    }
+    return null;
+  });
+  const onDesk = () => !!found() && prefs.desk.some((d) => d.eventId === found()!.eventId);
+  const title = () =>
+    !found()
+      ? "Partida fora do catálogo da mesa (encerrada ou de outra modalidade)"
+      : onDesk()
+        ? "Já está na mesa: mostrar a mesa (abre o mercado desta posição)"
+        : prefs.desk.length >= MAX_PANELS
+          ? `Colocar na mesa (mesa cheia: substitui a última das ${MAX_PANELS})`
+          : "Colocar esta partida na mesa para acompanhar as odds";
+  return (
+    <button
+      class="icon pos-add"
+      classList={{ on: onDesk() }}
+      disabled={!found()}
+      title={title()}
+      aria-label={title()}
+      onClick={() => {
+        const f = found();
+        if (!f) return;
+        openPanel(f.eventId, f.marketId); // já na mesa: só troca para o mercado desta posição, sem duplicar
+        props.onAdded?.();
+        focusPanel(f.eventId);
+      }}
+    >
+      {onDesk() ? "◉" : "+"}
+    </button>
+  );
+}
+
+function Row(props: { p: DeskPosition; tick: number; live: boolean; fee: number; onAdded?: () => void }) {
   // Valor de cashout ao vivo: simula a venda no book real (quando o book está aberto na mesa).
   const live = createMemo(() => {
     if (!props.live) return null;
@@ -40,6 +91,11 @@ function Row(props: { p: DeskPosition; tick: number; live: boolean; fee: number 
   const isBusy = () => !!busy()[`sell:${props.p.assetId}`];
   return (
     <tr>
+      <Show when={!props.live}>
+        <td class="pos-add-cell">
+          <AddToDesk p={props.p} onAdded={props.onAdded} />
+        </td>
+      </Show>
       <td>
         <div class="ellipsis strong">{props.p.outcome}</div>
         <div class="ellipsis muted small" title={props.p.title}>{props.p.title}</div>
@@ -69,7 +125,7 @@ function Row(props: { p: DeskPosition; tick: number; live: boolean; fee: number 
 }
 
 /** Posições. Se `conditionIds` vier, filtra para a partida do painel (book ao vivo). */
-export function Positions(props: { conditionIds?: string[]; tick?: number; title?: string }) {
+export function Positions(props: { conditionIds?: string[]; tick?: number; title?: string; onAdded?: () => void }) {
   const list = createMemo(() => {
     const ids = props.conditionIds;
     return ids ? account.positions.filter((p) => ids.includes(p.conditionId)) : account.positions;
@@ -84,6 +140,9 @@ export function Positions(props: { conditionIds?: string[]; tick?: number; title
         <table>
           <thead>
             <tr>
+              <Show when={!props.conditionIds}>
+                <th />
+              </Show>
               <th>Mercado / lado</th>
               <th>Odd</th>
               <th>Custo</th>
@@ -93,7 +152,7 @@ export function Positions(props: { conditionIds?: string[]; tick?: number; title
             </tr>
           </thead>
           <tbody>
-            <For each={list()}>{(p) => <Row p={p} tick={props.tick ?? 0.01} live={!!props.conditionIds} fee={feeOf(p.assetId)} />}</For>
+            <For each={list()}>{(p) => <Row p={p} tick={props.tick ?? 0.01} live={!!props.conditionIds} fee={feeOf(p.assetId)} onAdded={props.onAdded} />}</For>
           </tbody>
         </table>
       </div>

@@ -52,6 +52,7 @@ export function Panel(props: { eventId: string; marketId: string }) {
       {(e) => (
         <article
           class="panel"
+          data-event={props.eventId}
           classList={{ dragging: dragId() === props.eventId, "drop-target": overId() === props.eventId && dragId() !== props.eventId }}
           onMouseEnter={() => setHoverPanel(props.eventId)}
           onMouseLeave={() => setHoverPanel((h) => (h === props.eventId ? null : h))}

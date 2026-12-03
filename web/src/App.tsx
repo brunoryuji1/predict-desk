@@ -122,7 +122,7 @@ export function App() {
             <b>Todas as posições</b>
             <button class="icon" onClick={() => setShowPositions(false)}>✕</button>
           </div>
-          <Positions />
+          <Positions onAdded={() => setShowPositions(false)} />
           <Show when={!account.positions.length}>
             <div class="muted pad">Nenhuma posição aberta.</div>
           </Show>
