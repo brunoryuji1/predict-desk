@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { account, api, entriesVersion, openOrders, status, type DeskEntry, type DeskEvent, type DeskMarket, type OpenOrder } from "../api";
 import { bestAsk, bestBid, subscribe, useBook } from "../marketWs";
 import { fCents, fLisbon, fLisbonTime, fOdd, fSigned, fUsd, sameLisbonDay } from "../format";
-import { busy, cancelOrders, cashoutEntry } from "../trade";
+import { busy, cancelOrders, cashoutEntry, soldAt } from "../trade";
 import "./entries.css";
 
 // Cache por partida (sobrevive a remontagens do painel: a lista nunca "pisca" vazia).
@@ -210,9 +210,20 @@ export function Entries(props: { event: DeskEvent }) {
     return openOrders().filter((o) => o.remaining > 0 && (cs.has(o.conditionId) || as.has(o.assetId)));
   });
 
+  // Só entradas ainda em carteira: some quando o cashout vendeu tudo (na hora) ou quando a conta,
+  // atualizada depois da compra, já não tem shares desse lado (vendido em outro lugar).
+  const open = createMemo(() =>
+    list().filter((e) => {
+      const s = soldAt()[e.assetId];
+      if (s && e.time <= s) return false;
+      const held = account.positions.find((p) => p.assetId === e.assetId)?.size ?? 0;
+      return !(held < 0.01 && account.updatedAt - e.time > 20_000);
+    }),
+  );
+
   const totals = createMemo(() => {
     let cost = 0, win = 0;
-    for (const e of list()) {
+    for (const e of open()) {
       cost += e.cost;
       win += e.shares;
     }
@@ -223,9 +234,9 @@ export function Entries(props: { event: DeskEvent }) {
     <div class="entries">
       <div class="ent-head">
         <span class="section-title">Entradas</span>
-        <Show when={list().length}>
+        <Show when={open().length}>
           <span class="muted">
-            {list().length} · custo ${fUsd(totals().cost)} · a ganhar ${fUsd(totals().win)}
+            {open().length} · custo ${fUsd(totals().cost)} · a ganhar ${fUsd(totals().win)}
           </span>
         </Show>
         <span class="grow" />
@@ -234,10 +245,10 @@ export function Entries(props: { event: DeskEvent }) {
         </Show>
       </div>
       <Show
-        when={list().length}
+        when={open().length}
         fallback={
           <div class="ent-empty muted">
-            {error() ? `Não foi possível carregar as entradas: ${error()}` : loaded() ? "Nenhuma entrada nesta partida." : "Carregando entradas…"}
+            {error() ? `Não foi possível carregar as entradas: ${error()}` : loaded() ? "Nenhuma entrada em aberto nesta partida." : "Carregando entradas…"}
           </div>
         }
       >
@@ -253,7 +264,7 @@ export function Entries(props: { event: DeskEvent }) {
             </tr>
           </thead>
           <tbody>
-            <For each={list()}>{(e) => <EntryRow e={e} ev={ev()} />}</For>
+            <For each={open()}>{(e) => <EntryRow e={e} ev={ev()} />}</For>
           </tbody>
         </table>
       </Show>

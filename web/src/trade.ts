@@ -10,6 +10,9 @@ import { createSignal } from "solid-js";
 
 export const [busy, setBusy] = createSignal<Record<string, boolean>>({});
 const mark = (k: string, v: boolean) => setBusy((b) => ({ ...b, [k]: v }));
+/** assetId → quando a carteira ficou sem shares dele (cashout total). Entradas anteriores somem da mesa na hora. */
+export const [soldAt, setSoldAt] = createSignal<Record<string, number>>({});
+const markSold = (assetId: string) => setSoldAt((s) => ({ ...s, [assetId]: Date.now() }));
 
 const fPrice = (p: number | null | undefined) => (p != null && p > 0 ? `${fCents(p)} · odd ${fOdd(p)}` : "—");
 const fType = () => (prefs.orderType === "FOK" ? "FOK (tudo ou nada)" : "FAK (executa o que der)");
@@ -210,6 +213,7 @@ async function sellWithQuote(o: {
     mark(o.key, false);
   }
   if (real < 0.01) {
+    markSold(o.assetId);
     api.refreshAccount().catch(() => {});
     return toast(
       "err",
@@ -269,6 +273,8 @@ async function sellWithQuote(o: {
   try {
     const r = await api.order({ clientId: uid(), assetId: o.assetId, side: "SELL", shares: o.shares, limitPrice: q.limitPrice, orderType: prefs.orderType });
     report(`Cashout ${o.outcome}`, r, t0);
+    // Vendeu tudo o que havia: tira as entradas desse lado da mesa sem esperar a lista de posições.
+    if (r.ok && o.shares >= real - 0.01 && (r.filledShares ?? 0) >= o.shares - 0.01) markSold(o.assetId);
   } catch (err) {
     toast("err", "Cashout falhou", String((err as Error).message));
   } finally {
