@@ -155,6 +155,9 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
     );
     const ms = +(performance.now() - t0).toFixed(1);
     refreshAccount();
+    // A lista de posições da data-api demora alguns segundos para refletir o fill:
+    // atualiza de novo depois, para a posição vendida sair da mesa sem esperar o ciclo normal.
+    if (result.ok) for (const d of [2_500, 6_000, 12_000]) setTimeout(() => refreshAccount().catch(() => {}), d);
     if (!result.ok) {
       log.warn(`ORDEM REJEITADA ${r.side} ${r.assetId.slice(0, 10)}… ${result.code}: ${result.message} (${ms}ms)`);
       return { clientId: r.clientId, ok: false, code: String(result.code), error: friendly(result.message), ms, timings };
