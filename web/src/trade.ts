@@ -251,7 +251,7 @@ async function sellWithQuote(o: {
           rows: [
             { k: "Shares a vender", v: fUsd(o.shares) },
             { k: "Preço médio estimado", v: fPrice(q.avg) },
-            { k: "Custo destas shares", v: `$${fUsd(o.cost)}` },
+            { k: "Pago por estas shares (com taxa)", v: `$${fUsd(o.cost)}` },
             { k: "P/L estimado", v: fSigned(pl), tone: pl >= 0 ? "pos" : "neg" },
             { k: "Pior nível usado", v: q.worst != null ? fCents(q.worst) : "—" },
             { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: `Pior nível − ${prefs.slippageTicks} tick(s) de slippage` },
