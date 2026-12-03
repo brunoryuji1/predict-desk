@@ -19,7 +19,7 @@ type Persisted = {
 const defaults: Persisted = {
   desk: [],
   presets: [5, 10, 20, 30, 100],
-  stake: 5,
+  stake: 10,
   panelStake: {},
   slippageTicks: 3,
   orderType: "FAK",
@@ -35,7 +35,8 @@ try {
 } catch {}
 
 // Presets fixos da mesa (não herdam valores antigos salvos no navegador).
-export const [prefs, setPrefs] = createStore<Persisted>({ ...defaults, ...saved, presets: defaults.presets, orderType: "FAK" });
+// Stake por mesa vale só durante a sessão: ao abrir a mesa, todas começam em DEFAULT_STAKE ($10).
+export const [prefs, setPrefs] = createStore<Persisted>({ ...defaults, ...saved, presets: defaults.presets, orderType: "FAK", panelStake: {} });
 
 // ---------- esportes ----------
 // Dota 2 é o padrão e sempre aparece; CS2 só com "Incluir CS2" ligado (pref nova, então
@@ -47,7 +48,7 @@ export function setIncludeCs2(on: boolean) {
 }
 
 // ---------- stake por mesa ----------
-export const DEFAULT_STAKE = 5;
+export const DEFAULT_STAKE = 10;
 export const stakeOf = (eventId: string) => prefs.panelStake[eventId] ?? DEFAULT_STAKE;
 export function setStake(eventId: string, v: number) {
   setPrefs("panelStake", eventId, Number.isFinite(v) && v > 0 ? v : DEFAULT_STAKE);
