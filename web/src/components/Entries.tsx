@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { account, api, entriesVersion, openOrders, status, type DeskEntry, type DeskEvent, type DeskMarket, type OpenOrder } from "../api";
 import { bestAsk, bestBid, subscribe, useBook } from "../marketWs";
 import { fCents, fLisbon, fLisbonTime, fOdd, fSigned, fUsd, sameLisbonDay } from "../format";
-import { busy, cancelOrders, cashoutEntry } from "../trade";
+import { busy, cashoutEntry, confirmCancelOrder } from "../trade";
 import "./entries.css";
 
 // Cache por partida (sobrevive a remontagens do painel: a lista nunca "pisca" vazia).
@@ -89,7 +89,7 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
                   ? `Só ${fUsd(held())} sh em carteira: o cashout vende no máximo isso`
                   : "Cotar e vender esta entrada"
           }
-          onClick={() => cashoutEntry(props.e, held(), tick())}
+          onClick={() => cashoutEntry(props.e, held(), tick(), label())}
         >
           {isBusy() ? "…" : "Cashout"}
         </button>
@@ -103,11 +103,7 @@ function OrderRow(props: { o: OpenOrder; ev: DeskEvent }) {
   const idx = () => m()?.assetIds.indexOf(props.o.assetId) ?? -1;
   const outcome = () => (idx() >= 0 ? m()!.outcomes[idx()] : "?");
   const isBusy = () => !!busy()[`cancel:${props.o.id}`];
-  const cancel = () => {
-    if (!confirm(`Cancelar ordem ${props.o.side === "BUY" ? "de compra" : "de venda"} ${outcome()} a ${fCents(props.o.price)} (odd ${fOdd(props.o.price)}), ${fUsd(props.o.remaining)} sh?`))
-      return;
-    cancelOrders({ orderId: props.o.id }, "Ordem");
-  };
+  const cancel = () => confirmCancelOrder({ ...props.o, outcome: outcome(), market: m()?.group });
   return (
     <tr classList={{ "ent-a": idx() === 0, "ent-b": idx() === 1 }}>
       <td class="ent-side">

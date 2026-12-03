@@ -6,6 +6,7 @@ import { fUsd } from "./format";
 import { Sidebar } from "./components/Sidebar";
 import { Panel } from "./components/Panel";
 import { Positions } from "./components/Positions";
+import { ConfirmHost } from "./components/Confirm";
 
 function Health() {
   const dot = (ok: boolean | null) => (ok == null ? "dot wait" : ok ? "dot ok" : "dot bad");
@@ -127,6 +128,7 @@ export function App() {
           </Show>
         </div>
       </Show>
+      <ConfirmHost />
       <div class="toasts">
         <For each={toasts()}>
           {(t) => (
