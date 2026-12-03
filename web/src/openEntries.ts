@@ -40,7 +40,7 @@ export function openEntries(all: DeskEntry[], soldAt: Record<string, number> = {
     if (e.side !== "BUY") continue;
     const sh = left.get(e) ?? 0;
     if (sh < 0.01) continue; // vendida (sobra de arredondamento não conta)
-    out.push(sh >= e.shares - 1e-6 ? e : { ...e, shares: sh, cost: e.cost * (sh / e.shares) });
+    out.push(sh >= e.shares - 1e-6 ? e : { ...e, shares: sh, cost: e.cost * (sh / e.shares), fee: e.fee != null ? e.fee * (sh / e.shares) : undefined });
   }
   return out;
 }

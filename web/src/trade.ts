@@ -289,7 +289,7 @@ export function cashout(p: DeskPosition, tick = 0.01) {
 
 /** Cashout de uma entrada: vende min(shares da entrada, saldo real do token). */
 export function cashoutEntry(
-  e: { id: string; assetId: string; outcome: string; shares: number; cost: number },
+  e: { id: string; assetId: string; outcome: string; shares: number; cost: number; fee?: number },
   _held: number, // lista de posições (pode estar atrasada); o limite real vem do saldo na CLOB
   tick = 0.01,
   market?: string,
@@ -300,7 +300,7 @@ export function cashoutEntry(
     outcome: e.outcome,
     market,
     shares: e.shares,
-    cost: e.cost,
+    cost: e.cost + (e.fee ?? 0), // P/L do modal sobre o que foi debitado (aposta + taxa)
     label: "A entrada",
     tick,
   });

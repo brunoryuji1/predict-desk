@@ -74,7 +74,9 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
   });
   const price = () => bid() ?? pos()?.currentPrice ?? null;
   const value = () => (price() != null ? props.e.shares * price()! : null);
-  const pnl = () => (value() != null ? value()! - props.e.cost : null);
+  // P&L sobre o que saiu da carteira: valor apostado + taxa.
+  const paid = () => props.e.cost + (props.e.fee ?? 0);
+  const pnl = () => (value() != null ? value()! - paid() : null);
 
 
   const isBusy = () => !!busy()[`sellEntry:${props.e.id}`] || !!busy()[`sell:${props.e.assetId}`];
@@ -85,7 +87,9 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
     <tr classList={{ "ent-a": idx() === 0, "ent-b": idx() === 1 }}>
       <MarketCell ev={props.ev} m={m()} title={props.e.title} outcome={props.e.outcome} time={props.e.time} />
       <td title={fCents(props.e.price)}>{fOdd(props.e.price)}</td>
-      <td>$ {fUsd(props.e.cost)}</td>
+      <td title={props.e.fee ? `Apostado ${fUsd(props.e.cost)} + taxa ${fUsd(props.e.fee)} = ${fUsd(paid())} debitado. O P&L já desconta a taxa.` : `Apostado ${fUsd(props.e.cost)}`}>
+        $ {fUsd(props.e.cost)}
+      </td>
       <td>$ {fUsd(props.e.shares)}</td>
       <td class="ent-now" title={price() != null ? `Preço atual ${fCents(price()!)}${bid() == null ? " (preço da conta)" : " (melhor bid)"}` : ""}>
         <div class={pnl() == null ? "" : pnl()! >= 0 ? "pos" : "neg"}>
@@ -160,7 +164,7 @@ export function Entries(props: { event: DeskEvent }) {
       const prev = new Map(list().map((e) => [e.id, e]));
       const data = fresh.map((d) => {
         const p = prev.get(d.id);
-        return p && p.shares === d.shares && p.cost === d.cost && p.price === d.price && p.feeBps === d.feeBps ? p : d;
+        return p && p.shares === d.shares && p.cost === d.cost && p.fee === d.fee && p.price === d.price && p.feeBps === d.feeBps ? p : d;
       });
       cache.set(ev().id, data);
       setList(data);

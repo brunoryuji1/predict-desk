@@ -54,3 +54,10 @@ test("ordem parcialmente preenchida: linha com as shares executadas", () => {
   expect(r[0].shares).toBe(12.5);
   expect(r[0].cost).toBeCloseTo(5, 6);
 });
+
+test("cashout parcial reduz a taxa na mesma proporção", () => {
+  const b = { ...e("BUY", 15.625, 0.32, 1000), fee: 0.17 };
+  const r = openEntries([b, e("SELL", 5.625, 0.4, 2000)]);
+  expect(r[0].cost).toBeCloseTo(3.2, 6);
+  expect(r[0].fee!).toBeCloseTo(0.17 * 10 / 15.625, 6);
+});

@@ -17,7 +17,8 @@ export type DeskEntry = {
   side: "BUY" | "SELL";
   shares: number;
   price: number; // preço médio pago (0–1); odd = 1/price
-  cost: number; // USD
+  cost: number; // USD apostado = shares × preço (o mesmo "Traded" da Polymarket), sem a taxa
+  fee?: number; // taxa de taker paga por cima do valor apostado (USD), quando houver
   feeBps?: number; // taxa (bps) quando o CLOB informa
   txHash: string;
   source: "activity" | "clob";
@@ -66,6 +67,11 @@ async function fromActivityChunk(conditionIds: string[]): Promise<DeskEntry[]> {
       const shares = num(a.shares);
       const assetId = String(a.assetId ?? a.tokenId);
       const tx = String(a.transactionHash);
+      // "amount" do histórico inclui a taxa de taker (ex.: aposta $5,00 + $0,17 de taxa = 5,17).
+      // A Polymarket mostra como apostado shares × preço; a taxa fica à parte.
+      const amount = num(a.amount);
+      const stake = shares * num(a.price);
+      const fee = amount - stake > 0.005 ? amount - stake : 0;
       out.push({
         id: keyOf(tx, assetId, shares),
         time: Number(a.timestamp),
@@ -76,7 +82,8 @@ async function fromActivityChunk(conditionIds: string[]): Promise<DeskEntry[]> {
         side: String(a.side).toUpperCase() === "SELL" ? "SELL" : "BUY",
         shares,
         price: num(a.price),
-        cost: num(a.amount),
+        cost: fee ? stake : amount,
+        fee: fee || undefined,
         txHash: tx,
         source: "activity",
       });

@@ -179,7 +179,8 @@ export type DeskEntry = {
   side: "BUY" | "SELL";
   shares: number;
   price: number; // preço médio (0–1); odd = 1/price
-  cost: number; // USD
+  cost: number; // USD apostado (shares × preço), sem a taxa
+  fee?: number; // taxa de taker paga por cima (USD)
   feeBps?: number;
   txHash: string;
   source: "activity" | "clob";
