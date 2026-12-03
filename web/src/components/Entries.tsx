@@ -16,9 +16,42 @@ function marketOf(ev: DeskEvent, conditionId: string): DeskMarket | undefined {
   return ev.markets.find((m) => m.conditionId === conditionId);
 }
 
-function fTime(t: number) {
+/** Data e hora de Lisboa: "03/12 00:37:07". */
+function fWhen(t: number) {
   const d = new Date(t);
-  return sameLisbonDay(d, new Date()) ? fLisbonTime(d).slice(0, 5) : fLisbon(d);
+  return `${fLisbon(d).slice(0, 5)} ${fLisbonTime(d)}`;
+}
+
+/** createdAt da CLOB: epoch em segundos/ms (string) ou ISO. */
+function orderTime(c: string | number | null | undefined): number | null {
+  if (c == null || c === "") return null;
+  const n = Number(c);
+  if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1000 : n;
+  const t = Date.parse(String(c));
+  return Number.isFinite(t) ? t : null;
+}
+
+/** Adversário do lado comprado: o outro time da partida (vale também para handicap/totais quando o lado é um time). */
+function opponentOf(ev: DeskEvent, m: DeskMarket | undefined, outcome: string): string | null {
+  const norm = (s: string) => s.trim().toLowerCase();
+  const teams = ev.teams.length >= 2 ? ev.teams.map((t) => t.name) : (m?.outcomes ?? []);
+  const i = teams.findIndex((t) => norm(t) === norm(outcome));
+  // Over/Under, Sim/Não…: sem adversário único; a célula mostra o confronto inteiro.
+  return i >= 0 && teams.length === 2 ? teams[1 - i] : null;
+}
+
+/** Célula "Mercado / time": mercado da previsão, time, vs oponente e data. */
+function MarketCell(props: { ev: DeskEvent; m: DeskMarket | undefined; title: string; outcome: string; time: number | null }) {
+  const opp = () => opponentOf(props.ev, props.m, props.outcome);
+  const matchup = () => (props.ev.teams.length >= 2 ? `${props.ev.teams[0].name} x ${props.ev.teams[1].name}` : null);
+  return (
+    <td class="ent-side">
+      <div class="ent-mkt ellipsis" title={props.title}>{props.m?.group ?? props.title}</div>
+      <div class="ent-team ellipsis">{props.outcome}</div>
+      <div class="ent-opp ellipsis">{opp() ? `vs ${opp()}` : (matchup() ?? "")}</div>
+      <div class="ent-when">{props.time ? fWhen(props.time) : "—"}</div>
+    </td>
+  );
 }
 
 function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
@@ -37,16 +70,6 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
   const value = () => (price() != null ? props.e.shares * price()! : null);
   const pnl = () => (value() != null ? value()! - props.e.cost : null);
 
-  // Adversário (só referência): nome e odd atual para apostar nele (1 / melhor ask).
-  const opp = createMemo(() => {
-    const mk = m();
-    const i = idx();
-    if (!mk || i < 0 || mk.assetIds.length !== 2) return null;
-    const oi = 1 - i;
-    const b = useBook(mk.assetIds[oi]);
-    const ask = b.ready ? bestAsk(b) : null;
-    return { name: mk.outcomes[oi], ask };
-  });
 
   const isBusy = () => !!busy()[`sellEntry:${props.e.id}`] || !!busy()[`sell:${props.e.assetId}`];
   const redeemable = () => !!pos()?.redeemable;
@@ -55,27 +78,17 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
 
   return (
     <tr classList={{ "ent-a": idx() === 0, "ent-b": idx() === 1 }}>
-      <td class="ent-side">
-        <div class="ellipsis">
-          <span class="strong">{props.e.outcome}</span> <span class="muted" title={props.e.title}>{label()}</span>
-        </div>
-        <Show when={opp()}>
-          {(o) => (
-            <div class="ent-opp ellipsis" title="Adversário (referência)">
-              vs {o().name} {o().ask != null ? fOdd(o().ask) : "—"}
-            </div>
-          )}
-        </Show>
-      </td>
-      <td class="muted" title={fLisbon(props.e.time) + " (Lisboa)"}>{fTime(props.e.time)}</td>
+      <MarketCell ev={props.ev} m={m()} title={props.e.title} outcome={props.e.outcome} time={props.e.time} />
       <td title={fCents(props.e.price)}>{fOdd(props.e.price)}</td>
-      <td>{fUsd(props.e.cost)}</td>
-      <td>{fUsd(props.e.shares)}</td>
-      <td title={price() != null ? `${fCents(price()!)}${bid() == null ? " (preço da conta)" : " (melhor bid)"}` : ""}>
-        {value() != null ? fUsd(value()!) : "—"}
-        {bid() == null && value() != null ? "*" : ""}
+      <td>$ {fUsd(props.e.cost)}</td>
+      <td>$ {fUsd(props.e.shares)}</td>
+      <td class="ent-now" title={price() != null ? `Preço atual ${fCents(price()!)}${bid() == null ? " (preço da conta)" : " (melhor bid)"}` : ""}>
+        <div class={pnl() == null ? "" : pnl()! >= 0 ? "pos" : "neg"}>
+          {value() != null ? `$ ${fUsd(value()!)}` : "—"}
+          {bid() == null && value() != null ? "*" : ""}
+        </div>
+        <div class={`ent-pl ${pnl() == null ? "" : pnl()! >= 0 ? "pos" : "neg"}`}>{pnl() != null ? `$ ${pnl()! < 0 ? "-" : "+"}${fUsd(Math.abs(pnl()!))}` : ""}</div>
       </td>
-      <td class={pnl() == null ? "" : pnl()! >= 0 ? "pos" : "neg"}>{pnl() != null ? fSigned(pnl()!) : "—"}</td>
       <td>
         <button
           class="btn ent-btn"
@@ -106,16 +119,11 @@ function OrderRow(props: { o: OpenOrder; ev: DeskEvent }) {
   const cancel = () => confirmCancelOrder({ ...props.o, outcome: outcome(), market: m()?.group });
   return (
     <tr classList={{ "ent-a": idx() === 0, "ent-b": idx() === 1 }}>
-      <td class="ent-side">
-        <div class="ellipsis">
-          <span class="strong">{outcome()}</span> <span class="muted">{m()?.group ?? ""}</span>
-        </div>
-      </td>
-      <td class="muted" title={fLisbon(props.o.createdAt) + " (Lisboa)"}>{props.o.createdAt ? fTime(Date.parse(props.o.createdAt) || Number(props.o.createdAt)) : "—"}</td>
+      <MarketCell ev={props.ev} m={m()} title={m()?.question ?? ""} outcome={outcome()} time={orderTime(props.o.createdAt)} />
       <td title={fCents(props.o.price)}>{props.o.side === "SELL" ? "V " : ""}{fOdd(props.o.price)}</td>
-      <td>{fUsd(props.o.remaining * props.o.price)}</td>
-      <td title={props.o.matched > 0 ? `${fUsd(props.o.matched)} de ${fUsd(props.o.size)} sh já executadas` : ""}>{fUsd(props.o.remaining)} sh</td>
-      <td colSpan={2} class="muted">{props.o.matched > 0 ? `parcial ${Math.round((props.o.matched / props.o.size) * 100)}%` : "no book"}</td>
+      <td>$ {fUsd(props.o.remaining * props.o.price)}</td>
+      <td title={props.o.matched > 0 ? `${fUsd(props.o.matched)} de ${fUsd(props.o.size)} sh já executadas` : ""}>$ {fUsd(props.o.remaining)}</td>
+      <td class="ent-now muted">{props.o.matched > 0 ? `parcial ${Math.round((props.o.matched / props.o.size) * 100)}%` : "no book"}</td>
       <td>
         <button class="btn ent-btn ent-cancel" disabled={isBusy()} onClick={cancel}>
           {isBusy() ? "…" : "Cancelar"}
@@ -228,13 +236,11 @@ export function Entries(props: { event: DeskEvent }) {
         <table class="ent-table">
           <thead>
             <tr>
-              <th>Mercado / lado</th>
-              <th>Hora</th>
-              <th>Odd</th>
+              <th>Mercado / time</th>
+              <th>Odds</th>
               <th>Custo</th>
               <th>A ganhar</th>
-              <th>Atual</th>
-              <th>P/L</th>
+              <th>Atual / P&amp;L</th>
               <th />
             </tr>
           </thead>
@@ -252,12 +258,11 @@ export function Entries(props: { event: DeskEvent }) {
         <table class="ent-table">
           <thead>
             <tr>
-              <th>Mercado / lado</th>
-              <th>Hora</th>
-              <th>Odd</th>
-              <th>USD</th>
-              <th>Restam</th>
-              <th colSpan={2} />
+              <th>Mercado / time</th>
+              <th>Odds</th>
+              <th>No book</th>
+              <th>A ganhar</th>
+              <th>Status</th>
               <th />
             </tr>
           </thead>
