@@ -16,11 +16,9 @@ function marketOf(ev: DeskEvent, conditionId: string): DeskMarket | undefined {
   return ev.markets.find((m) => m.conditionId === conditionId);
 }
 
-/** Data e hora de Lisboa: "03/12 00:37:07". */
-function fWhen(t: number) {
-  const d = new Date(t);
-  return `${fLisbon(d).slice(0, 5)} ${fLisbonTime(d)}`;
-}
+/** Data de Lisboa com ano: "03/12/2026". */
+const lisDate = new Intl.DateTimeFormat("pt-PT", { timeZone: "Europe/Lisbon", day: "2-digit", month: "2-digit", year: "numeric" });
+const fWhen = (t: number) => lisDate.format(new Date(t));
 
 /** createdAt da CLOB: epoch em segundos/ms (string) ou ISO. */
 function orderTime(c: string | number | null | undefined): number | null {
