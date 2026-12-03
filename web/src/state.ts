@@ -35,7 +35,7 @@ try {
 } catch {}
 
 // Presets fixos da mesa (não herdam valores antigos salvos no navegador).
-export const [prefs, setPrefs] = createStore<Persisted>({ ...defaults, ...saved, presets: defaults.presets });
+export const [prefs, setPrefs] = createStore<Persisted>({ ...defaults, ...saved, presets: defaults.presets, orderType: "FAK" });
 
 // ---------- esportes ----------
 // Dota 2 é o padrão e sempre aparece; CS2 só com "Incluir CS2" ligado (pref nova, então

@@ -138,20 +138,16 @@ export function Panel(props: { eventId: string; marketId: string }) {
             </div>
             <select
               class="otype"
-              value={mode() === "limit" ? "LIMIT" : prefs.orderType}
+              value={mode() === "limit" ? "LIMIT" : "FAK"}
               onChange={(x) => {
                 const v = x.currentTarget.value;
                 if (v === "LIMIT") setPrefs("panelMode", props.eventId, "limit");
-                else {
-                  setPrefs("panelMode", props.eventId, "market");
-                  setPrefs("orderType", v as "FAK" | "FOK");
-                }
+                else setPrefs("panelMode", props.eventId, "market");
                 persist();
               }}
-              title="Market: compra a mercado (FAK executa o que der; FOK tudo ou nada). Limit: ordem que fica no book."
+              title="Market: compra a mercado e executa o que houver até a odd clicada. Limit: ordem que fica no book."
             >
               <option value="FAK">Market</option>
-              <option value="FOK">Market FOK</option>
               <option value="LIMIT">Limit</option>
             </select>
           </div>
