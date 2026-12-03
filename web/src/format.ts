@@ -17,12 +17,14 @@ export const fLisbon = (v: string | number | Date | null | undefined) => (v == n
 export const fLisbonTime = (v: string | number | Date | null | undefined) => (v == null || v === "" ? "—" : lisTime.format(toDate(v)));
 /** Mesmo dia civil em Lisboa? */
 export const sameLisbonDay = (a: Date, b: Date) => lisDay.format(a) === lisDay.format(b);
-const k1 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
-/** Compacto curto para colunas estreitas: 950 · 1,4k · 2,3M. */
+const k1 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1, useGrouping: false });
+/** Compacto curto para colunas estreitas (padrão da Polymarket): 950 · 81K · 1.4K · 5.2M · 1.1B. */
 export function fK(v: number) {
   const a = Math.abs(v);
-  if (a >= 1e6) return `${k1.format(v / 1e6)}M`;
-  if (a >= 1e3) return `${k1.format(v / 1e3)}k`;
+  // Arredonda antes de escolher a unidade: 999.960 vira 1M, não "1000K".
+  if (a >= 999.95e6) return `${k1.format(v / 1e9)}B`;
+  if (a >= 999_950) return `${k1.format(v / 1e6)}M`;
+  if (a >= 999.5) return `${k1.format(v / 1e3)}K`;
   return int.format(v);
 }
 export const fOdd = (p: number | null | undefined) => (p && p > 0 ? usd.format(1 / p) : "—");
