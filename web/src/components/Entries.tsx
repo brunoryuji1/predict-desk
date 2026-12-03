@@ -13,6 +13,9 @@ const cache = new Map<string, DeskEntry[]>();
 const seenCids = new Map<string, Set<string>>(); // eventId → conditionIds já vistos nesta sessão
 const REFRESH_MS = 30_000;
 
+/** Custo mostrado na mesa: aposta menos a taxa de taker (pedido do Bruno, para conta rápida de cabeça). */
+const netCost = (e: DeskEntry) => e.cost - (e.fee ?? 0);
+
 function marketOf(ev: DeskEvent, conditionId: string): DeskMarket | undefined {
   return ev.markets.find((m) => m.conditionId === conditionId);
 }
@@ -87,8 +90,14 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
     <tr classList={{ "ent-a": idx() === 0, "ent-b": idx() === 1 }}>
       <MarketCell ev={props.ev} m={m()} title={props.e.title} outcome={props.e.outcome} time={props.e.time} />
       <td title={fCents(props.e.price)}>{fOdd(props.e.price)}</td>
-      <td title={props.e.fee ? `Apostado ${fUsd(props.e.cost)} + taxa ${fUsd(props.e.fee)} = ${fUsd(paid())} debitado. O P&L já desconta a taxa.` : `Apostado ${fUsd(props.e.cost)}`}>
-        $ {fUsd(props.e.cost)}
+      <td
+        title={
+          props.e.fee
+            ? `Aposta $${fUsd(props.e.cost)} − taxa $${fUsd(props.e.fee)} = $${fUsd(netCost(props.e))} líquido. Debitado da carteira: $${fUsd(paid())} (o P&L usa esse valor).`
+            : `Apostado $${fUsd(props.e.cost)} (sem taxa)`
+        }
+      >
+        $ {fUsd(netCost(props.e))}
       </td>
       <td>$ {fUsd(props.e.shares)}</td>
       <td class="ent-now" title={price() != null ? `Preço atual ${fCents(price()!)}${bid() == null ? " (preço da conta)" : " (melhor bid)"}` : ""}>
@@ -213,7 +222,7 @@ export function Entries(props: { event: DeskEvent }) {
   const totals = createMemo(() => {
     let cost = 0, win = 0;
     for (const e of open()) {
-      cost += e.cost;
+      cost += netCost(e);
       win += e.shares;
     }
     return { cost, win };
