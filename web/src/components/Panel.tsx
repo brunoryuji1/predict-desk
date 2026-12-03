@@ -1,7 +1,12 @@
 import { createEffect, createMemo, For, on, onCleanup, Show } from "solid-js";
 import { api, events, status } from "../api";
 import { subscribe } from "../marketWs";
-import { closePanel, openPanel, persist, prefs, setHoverPanel, setPrefs, setStake, stakeOf } from "../state";
+import { closePanel, movePanel, openPanel, persist, prefs, setHoverPanel, setPrefs, setStake, stakeOf } from "../state";
+import { createSignal } from "solid-js";
+
+// Arrastar e soltar mesas (compartilhado entre painéis).
+const [dragId, setDragId] = createSignal<string | null>(null);
+const [overId, setOverId] = createSignal<string | null>(null);
 import { boLabel, sportLabel } from "../format";
 import { Ladder } from "./Ladder";
 import { Holders } from "./Holders";
@@ -47,10 +52,45 @@ export function Panel(props: { eventId: string; marketId: string }) {
       {(e) => (
         <article
           class="panel"
+          classList={{ dragging: dragId() === props.eventId, "drop-target": overId() === props.eventId && dragId() !== props.eventId }}
           onMouseEnter={() => setHoverPanel(props.eventId)}
           onMouseLeave={() => setHoverPanel((h) => (h === props.eventId ? null : h))}
+          onDragOver={(x) => {
+            if (!dragId()) return;
+            x.preventDefault();
+            x.dataTransfer!.dropEffect = "move";
+            setOverId(props.eventId);
+          }}
+          onDragLeave={(x) => {
+            if (!(x.currentTarget as HTMLElement).contains(x.relatedTarget as Node)) setOverId((o) => (o === props.eventId ? null : o));
+          }}
+          onDrop={(x) => {
+            x.preventDefault();
+            const from = dragId();
+            if (from) movePanel(from, props.eventId);
+            setDragId(null);
+            setOverId(null);
+          }}
         >
           <div class="panel-top">
+            <span
+              class="drag-handle"
+              draggable={true}
+              title="Arraste para reorganizar a mesa"
+              onDragStart={(x) => {
+                x.dataTransfer!.effectAllowed = "move";
+                x.dataTransfer!.setData("text/plain", props.eventId);
+                const art = (x.currentTarget as HTMLElement).closest("article");
+                if (art) x.dataTransfer!.setDragImage(art, 20, 14);
+                setDragId(props.eventId);
+              }}
+              onDragEnd={() => {
+                setDragId(null);
+                setOverId(null);
+              }}
+            >
+              ⠿
+            </span>
             <select
               class="market-select"
               value={market()?.id}

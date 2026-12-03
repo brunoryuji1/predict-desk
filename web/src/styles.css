@@ -105,8 +105,8 @@ table { border-collapse: collapse; width: 100%; }
 
 /* mesa: grade de colunas de ~450px; cabem 4 em 1920px e 3 em 1440px */
 .desk {
-  flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 6px;
-  padding: 6px; overflow: auto; align-content: start; align-items: start;
+  flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 14px;
+  padding: 10px; overflow: auto; align-content: start; align-items: start;
 }
 .empty-desk { color: var(--muted); grid-column: 1 / -1; display: flex; justify-content: center; padding: 60px 0; }
 .panel {
@@ -114,6 +114,13 @@ table { border-collapse: collapse; width: 100%; }
   padding: 6px; display: flex; flex-direction: column; gap: 5px; contain: layout paint;
 }
 .panel-top { display: flex; align-items: center; gap: 6px; min-height: 26px; }
+.drag-handle {
+  cursor: grab; color: var(--muted); font-size: 15px; line-height: 1; padding: 4px 3px; border-radius: 4px; user-select: none;
+}
+.drag-handle:hover { color: var(--text); background: var(--bg3); }
+.drag-handle:active { cursor: grabbing; }
+.panel.dragging { opacity: 0.45; }
+.panel.drop-target { outline: 2px dashed var(--a); outline-offset: 3px; }
 .market-select, .otype {
   background: var(--bg3); border: 1px solid var(--line); border-radius: var(--r); padding: 3px 6px; max-width: 200px;
 }

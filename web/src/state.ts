@@ -62,6 +62,18 @@ export function openPanel(eventId: string, marketId: string) {
   }
   persist();
 }
+/** Move a mesa `fromId` para a posição da mesa `toId` (drag-and-drop). */
+export function movePanel(fromId: string, toId: string) {
+  if (fromId === toId) return;
+  const list = [...prefs.desk];
+  const from = list.findIndex((d) => d.eventId === fromId);
+  const to = list.findIndex((d) => d.eventId === toId);
+  if (from < 0 || to < 0) return;
+  const [item] = list.splice(from, 1);
+  list.splice(to, 0, item);
+  setPrefs("desk", list);
+  persist();
+}
 export function closePanel(eventId: string) {
   setPrefs("desk", (d) => d.filter((x) => x.eventId !== eventId));
   persist();
