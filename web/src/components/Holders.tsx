@@ -1,8 +1,18 @@
 import { createResource, For, Index, onCleanup, Show } from "solid-js";
-import { api, type DeskMarket, type Holder } from "../api";
-import { fK, fOdd } from "../format";
+import { api, type DeskMarket, type Holder, type HolderGroup } from "../api";
+import { fK, fLisbon, fLisbonTime, fOdd, fUsd, sameLisbonDay } from "../format";
+import "./holders.css";
 
 export const MAX_HOLDERS = 6;
+
+
+const money = (v: number | null | undefined) => (v == null ? "—" : `$${fK(v)}`);
+const signed = (v: number | null | undefined) => (v == null ? "—" : `${v < 0 ? "−" : "+"}$${fK(Math.abs(v))}`);
+
+function buyTime(ts: number) {
+  const d = new Date(ts);
+  return sameLisbonDay(d, new Date()) ? fLisbonTime(d) : fLisbon(d).replace(",", "");
+}
 
 export function Holders(props: { market: DeskMarket }) {
   const [data, { refetch }] = createResource(
@@ -13,47 +23,87 @@ export function Holders(props: { market: DeskMarket }) {
   onCleanup(() => clearInterval(t));
 
   return (
-    <div class="holders">
+    <div class="holders hx">
       <For each={props.market.assetIds}>
         {(assetId, i) => {
-          const list = () => (data.latest?.[assetId] ?? []).slice(0, MAX_HOLDERS);
+          const group = (): HolderGroup | undefined => {
+            const g = data.latest?.[assetId] as HolderGroup | Holder[] | undefined;
+            return g && !Array.isArray(g) ? g : undefined;
+          };
+          const list = () => (group()?.top ?? []).slice(0, MAX_HOLDERS);
           // Sempre 6 linhas: a altura do painel não "pula" quando os holders mudam.
           const rows = () => {
             const l: (Holder | null)[] = list();
             return [...l, ...Array<null>(Math.max(0, MAX_HOLDERS - l.length)).fill(null)];
           };
-          const total = () => list().reduce((s, h) => s + (h.value ?? 0), 0);
+          const topLabel = () => `Top ${MAX_HOLDERS}${group()?.topPartial ? " parcial" : ""}`;
+          const totalLabel = () => (group()?.totalPartial ? "Total parcial" : "Total geral");
+          const totalTitle = () => {
+            const g = group();
+            if (!g) return "";
+            if (g.total == null) return "Total geral indisponível";
+            const base = `${fUsd(g.total)} USD de custo${g.totalCount ? ` em ${g.totalCount} holders` : ""}`;
+            return g.totalPartial ? `${base}. Parcial: há holders sem custo confiável ou a lista foi truncada.` : base;
+          };
           return (
             <div class={`holders-col side-${i() === 0 ? "a" : "b"}`}>
-              <div class="holders-head">
-                Top {list().length}: <b>${fK(total())}</b>
+              <div class="hx-head">
+                <span
+                  title={group()?.topPartial ? "Parcial: algum holder do Top 6 não tem custo confiável" : "Custo das shares em posição do Top 6"}
+                >
+                  {topLabel()}: <b>{money(group()?.topTotal)}</b>
+                </span>
+                <span class="hx-total" title={totalTitle()}>
+                  <Show when={group()?.total != null} fallback={<>Total geral: <b>—</b></>}>
+                    {totalLabel()}: <b>{money(group()?.total)}</b>
+                  </Show>
+                </span>
               </div>
               <table>
                 <thead>
                   <tr>
                     <th>Holder</th>
-                    <th>P/L</th>
-                    <th>USD</th>
-                    <th>Média</th>
+                    <th title="P/L total (realizado + não realizado), todo o histórico">P/L ALL</th>
+                    <th title="Custo em USD das shares ainda em posição (shares × preço médio)">USD</th>
+                    <th title="Odd média de entrada (1 / preço médio)">Média</th>
+                    <th title="Última compra deste time neste mercado (hora de Lisboa)">Últ. compra</th>
                   </tr>
                 </thead>
                 <tbody>
                   <Index each={rows()}>
                     {(h, k) => (
                       <tr>
-                        <Show when={h()} fallback={<td colSpan={4}>&nbsp;</td>}>
+                        <Show when={h()} fallback={<td colSpan={5}>&nbsp;</td>}>
                           {(x) => (
                             <>
-                              <td class="ellipsis" title={x().wallet}>
+                              <td class="ellipsis" title={`${x().name} · ${x().wallet}`}>
                                 <a href={`https://polymarket.com/profile/${x().wallet}`} target="_blank" rel="noreferrer">
-                                  {k + 1}. {x().name}
+                                  <span class="hx-rank">{k + 1}</span>
+                                  {x().name}
                                 </a>
                               </td>
-                              <td class={(x().pnl ?? 0) >= 0 ? "pos" : "neg"}>
-                                {x().pnl == null ? "—" : `${x().pnl! < 0 ? "−" : ""}$${fK(Math.abs(x().pnl!))}`}
+                              <td class={x().pnl == null ? "muted" : x().pnl! >= 0 ? "pos" : "neg"}>{signed(x().pnl)}</td>
+                              <td title={x().cost == null ? "Sem preço médio confiável" : `${fUsd(x().cost!)} USD`}>
+                                {x().cost == null ? "—" : fK(x().cost!)}
                               </td>
-                              <td>{x().value == null ? "—" : fK(x().value!)}</td>
-                              <td>{x().avgPrice ? fOdd(x().avgPrice) : "—"}</td>
+                              <td>{fOdd(x().avgPrice)}</td>
+                              <td
+                                class="hx-buy"
+                                title={
+                                  x().lastBuy
+                                    ? `${fLisbon(x().lastBuy!.ts)} · ${fK(x().lastBuy!.size)} shares @ ${fOdd(x().lastBuy!.price)}`
+                                    : "Última compra indisponível"
+                                }
+                              >
+                                <Show when={x().lastBuy} fallback={<span class="muted">—</span>}>
+                                  {(b) => (
+                                    <>
+                                      <span class="hx-buy-t">{buyTime(b().ts)}</span>
+                                      <span class="hx-buy-o">@ {fOdd(b().price)}</span>
+                                    </>
+                                  )}
+                                </Show>
+                              </td>
                             </>
                           )}
                         </Show>

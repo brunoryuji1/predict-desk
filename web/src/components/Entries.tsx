@@ -1,0 +1,273 @@
+// Rodapé da mesa: entradas individuais (cada compra) de TODOS os mercados da partida, ordens abertas e cashout por entrada.
+// Não depende do mercado selecionado nem do modo Market/Limit: trocar um ou outro não esconde nem cancela nada.
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { account, api, entriesVersion, openOrders, type DeskEntry, type DeskEvent, type DeskMarket, type OpenOrder } from "../api";
+import { bestAsk, bestBid, subscribe, useBook } from "../marketWs";
+import { fCents, fLisbon, fLisbonTime, fOdd, fSigned, fUsd, sameLisbonDay } from "../format";
+import { busy, cancelOrders, cashoutEntry } from "../trade";
+import "./entries.css";
+
+// Cache por partida (sobrevive a remontagens do painel: a lista nunca "pisca" vazia).
+const cache = new Map<string, DeskEntry[]>();
+const seenCids = new Map<string, Set<string>>(); // eventId → conditionIds já vistos nesta sessão
+const REFRESH_MS = 30_000;
+
+function marketOf(ev: DeskEvent, conditionId: string): DeskMarket | undefined {
+  return ev.markets.find((m) => m.conditionId === conditionId);
+}
+
+function fTime(t: number) {
+  const d = new Date(t);
+  return sameLisbonDay(d, new Date()) ? fLisbonTime(d).slice(0, 5) : fLisbon(d);
+}
+
+function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
+  const m = createMemo(() => marketOf(props.ev, props.e.conditionId));
+  const idx = createMemo(() => m()?.assetIds.indexOf(props.e.assetId) ?? -1);
+  const tick = () => m()?.tickSize ?? 0.01;
+  const pos = createMemo(() => account.positions.find((p) => p.assetId === props.e.assetId));
+  const held = () => pos()?.size ?? 0;
+
+  // Preço atual: melhor bid do book ao vivo; sem book, o preço da conta.
+  const bid = createMemo(() => {
+    const b = useBook(props.e.assetId);
+    return b.ready ? bestBid(b) : null;
+  });
+  const price = () => bid() ?? pos()?.currentPrice ?? null;
+  const value = () => (price() != null ? props.e.shares * price()! : null);
+  const pnl = () => (value() != null ? value()! - props.e.cost : null);
+
+  // Adversário (só referência): nome e odd atual para apostar nele (1 / melhor ask).
+  const opp = createMemo(() => {
+    const mk = m();
+    const i = idx();
+    if (!mk || i < 0 || mk.assetIds.length !== 2) return null;
+    const oi = 1 - i;
+    const b = useBook(mk.assetIds[oi]);
+    const ask = b.ready ? bestAsk(b) : null;
+    return { name: mk.outcomes[oi], ask };
+  });
+
+  const isBusy = () => !!busy()[`sellEntry:${props.e.id}`] || !!busy()[`sell:${props.e.assetId}`];
+  const redeemable = () => !!pos()?.redeemable;
+  const sellable = () => Math.min(props.e.shares, held());
+  const label = () => m()?.group ?? props.e.title;
+
+  return (
+    <tr classList={{ "ent-a": idx() === 0, "ent-b": idx() === 1 }}>
+      <td class="ent-side">
+        <div class="ellipsis">
+          <span class="strong">{props.e.outcome}</span> <span class="muted" title={props.e.title}>{label()}</span>
+        </div>
+        <Show when={opp()}>
+          {(o) => (
+            <div class="ent-opp ellipsis" title="Adversário (referência)">
+              vs {o().name} {o().ask != null ? fOdd(o().ask) : "—"}
+            </div>
+          )}
+        </Show>
+      </td>
+      <td class="muted" title={fLisbon(props.e.time) + " (Lisboa)"}>{fTime(props.e.time)}</td>
+      <td title={fCents(props.e.price)}>{fOdd(props.e.price)}</td>
+      <td>{fUsd(props.e.cost)}</td>
+      <td>{fUsd(props.e.shares)}</td>
+      <td title={price() != null ? `${fCents(price()!)}${bid() == null ? " (preço da conta)" : " (melhor bid)"}` : ""}>
+        {value() != null ? fUsd(value()!) : "—"}
+        {bid() == null && value() != null ? "*" : ""}
+      </td>
+      <td class={pnl() == null ? "" : pnl()! >= 0 ? "pos" : "neg"}>{pnl() != null ? fSigned(pnl()!) : "—"}</td>
+      <td>
+        <button
+          class="btn ent-btn"
+          disabled={isBusy() || redeemable() || sellable() <= 0}
+          title={
+            redeemable()
+              ? "Mercado resolvido: resgate na Polymarket"
+              : held() <= 0
+                ? "Sem shares deste lado em carteira (já vendido)"
+                : held() < props.e.shares - 1e-6
+                  ? `Só ${fUsd(held())} sh em carteira: o cashout vende no máximo isso`
+                  : "Cotar e vender esta entrada"
+          }
+          onClick={() => cashoutEntry(props.e, held(), tick())}
+        >
+          {isBusy() ? "…" : "Cashout"}
+        </button>
+      </td>
+    </tr>
+  );
+}
+
+function OrderRow(props: { o: OpenOrder; ev: DeskEvent }) {
+  const m = createMemo(() => marketOf(props.ev, props.o.conditionId) ?? props.ev.markets.find((x) => x.assetIds.includes(props.o.assetId)));
+  const idx = () => m()?.assetIds.indexOf(props.o.assetId) ?? -1;
+  const outcome = () => (idx() >= 0 ? m()!.outcomes[idx()] : "?");
+  const isBusy = () => !!busy()[`cancel:${props.o.id}`];
+  const cancel = () => {
+    if (!confirm(`Cancelar ordem ${props.o.side === "BUY" ? "de compra" : "de venda"} ${outcome()} a ${fCents(props.o.price)} (odd ${fOdd(props.o.price)}), ${fUsd(props.o.remaining)} sh?`))
+      return;
+    cancelOrders({ orderId: props.o.id }, "Ordem");
+  };
+  return (
+    <tr classList={{ "ent-a": idx() === 0, "ent-b": idx() === 1 }}>
+      <td class="ent-side">
+        <div class="ellipsis">
+          <span class="strong">{outcome()}</span> <span class="muted">{m()?.group ?? ""}</span>
+        </div>
+      </td>
+      <td class="muted" title={fLisbon(props.o.createdAt) + " (Lisboa)"}>{props.o.createdAt ? fTime(Date.parse(props.o.createdAt) || Number(props.o.createdAt)) : "—"}</td>
+      <td title={fCents(props.o.price)}>{props.o.side === "SELL" ? "V " : ""}{fOdd(props.o.price)}</td>
+      <td>{fUsd(props.o.remaining * props.o.price)}</td>
+      <td title={props.o.matched > 0 ? `${fUsd(props.o.matched)} de ${fUsd(props.o.size)} sh já executadas` : ""}>{fUsd(props.o.remaining)} sh</td>
+      <td colSpan={2} class="muted">{props.o.matched > 0 ? `parcial ${Math.round((props.o.matched / props.o.size) * 100)}%` : "no book"}</td>
+      <td>
+        <button class="btn ent-btn ent-cancel" disabled={isBusy()} onClick={cancel}>
+          {isBusy() ? "…" : "Cancelar"}
+        </button>
+      </td>
+    </tr>
+  );
+}
+
+export function Entries(props: { event: DeskEvent }) {
+  const ev = () => props.event;
+  // Mercados da partida: os listados agora + os que já apareceram antes + os das minhas posições.
+  // O catálogo esconde mapas que já fecharam; sem isso, uma compra no "Mapa 1" sumiria do rodapé quando o mapa acabasse.
+  const cids = createMemo(() => {
+    let seen = seenCids.get(ev().id);
+    if (!seen) seenCids.set(ev().id, (seen = new Set()));
+    for (const m of ev().markets) seen.add(m.conditionId);
+    for (const p of account.positions) if (p.eventSlug && p.eventSlug === ev().slug) seen.add(p.conditionId);
+    return [...seen].sort().join(",");
+  });
+  const [list, setList] = createSignal<DeskEntry[]>(cache.get(ev().id) ?? []);
+  const [loaded, setLoaded] = createSignal(cache.has(ev().id));
+  const [error, setError] = createSignal<string | null>(null);
+
+  let seq = 0;
+  async function load() {
+    const ids = cids();
+    if (!ids) return;
+    const my = ++seq;
+    try {
+      const fresh = await api.entries(ids.split(","));
+      if (my !== seq) return;
+      // Reaproveita objetos iguais: as linhas não são recriadas a cada atualização.
+      const prev = new Map(list().map((e) => [e.id, e]));
+      const data = fresh.map((d) => {
+        const p = prev.get(d.id);
+        return p && p.shares === d.shares && p.cost === d.cost && p.price === d.price && p.feeBps === d.feeBps ? p : d;
+      });
+      cache.set(ev().id, data);
+      setList(data);
+      setError(null);
+    } catch (e) {
+      if (my === seq) setError(String((e as Error).message));
+    } finally {
+      if (my === seq) setLoaded(true);
+    }
+  }
+  // Recarrega ao montar, quando os mercados da partida mudam e a cada fill avisado pelo servidor.
+  createEffect(on([cids, entriesVersion], () => load()));
+  const timer = setInterval(load, REFRESH_MS);
+  onCleanup(() => clearInterval(timer));
+
+  // Books ao vivo de todos os mercados com entradas (inclusive fora do mercado selecionado), dos dois lados.
+  const assetKey = createMemo(() => {
+    const set = new Set<string>();
+    for (const e of list()) {
+      const m = marketOf(ev(), e.conditionId);
+      if (m) for (const a of m.assetIds) set.add(a);
+      else set.add(e.assetId);
+    }
+    return [...set].sort().join(",");
+  });
+  createEffect(
+    on(assetKey, (key) => {
+      if (!key) return;
+      const off = subscribe(key.split(","));
+      onCleanup(off);
+    }),
+  );
+
+  const orders = createMemo(() => {
+    const cs = new Set(cids().split(","));
+    const as = new Set(ev().markets.flatMap((m) => m.assetIds));
+    return openOrders().filter((o) => o.remaining > 0 && (cs.has(o.conditionId) || as.has(o.assetId)));
+  });
+
+  const totals = createMemo(() => {
+    let cost = 0, win = 0;
+    for (const e of list()) {
+      cost += e.cost;
+      win += e.shares;
+    }
+    return { cost, win };
+  });
+
+  return (
+    <div class="entries">
+      <div class="ent-head">
+        <span class="section-title">Entradas</span>
+        <Show when={list().length}>
+          <span class="muted">
+            {list().length} · custo ${fUsd(totals().cost)} · a ganhar ${fUsd(totals().win)}
+          </span>
+        </Show>
+        <span class="grow" />
+        <Show when={error()}>
+          <span class="ent-err" title={error()!}>erro ao atualizar</span>
+        </Show>
+      </div>
+      <Show
+        when={list().length}
+        fallback={
+          <div class="ent-empty muted">
+            {error() ? `Não foi possível carregar as entradas: ${error()}` : loaded() ? "Nenhuma entrada nesta partida." : "Carregando entradas…"}
+          </div>
+        }
+      >
+        <table class="ent-table">
+          <thead>
+            <tr>
+              <th>Mercado / lado</th>
+              <th>Hora</th>
+              <th>Odd</th>
+              <th>Custo</th>
+              <th>A ganhar</th>
+              <th>Atual</th>
+              <th>P/L</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            <For each={list()}>{(e) => <EntryRow e={e} ev={ev()} />}</For>
+          </tbody>
+        </table>
+      </Show>
+
+      <Show when={orders().length}>
+        <div class="ent-head ent-orders-head">
+          <span class="section-title">Ordens abertas</span>
+          <span class="muted">{orders().length}</span>
+        </div>
+        <table class="ent-table">
+          <thead>
+            <tr>
+              <th>Mercado / lado</th>
+              <th>Hora</th>
+              <th>Odd</th>
+              <th>USD</th>
+              <th>Restam</th>
+              <th colSpan={2} />
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            <For each={orders()}>{(o) => <OrderRow o={o} ev={ev()} />}</For>
+          </tbody>
+        </table>
+      </Show>
+    </div>
+  );
+}

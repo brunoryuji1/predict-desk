@@ -12,6 +12,7 @@ import { getHolders } from "./holders";
 import { placeOrder, startWarmLoop, warmMarket, type OrderRequest } from "./orders";
 import { onUserEvent, startUserStream, userStreamUp } from "./userStream";
 import { cancel, getOpenOrders, onOpenOrdersChanged, startOpenOrdersLoop } from "./openOrders";
+import { getEntries, invalidateEntries } from "./trades";
 
 // ---------- token local ----------
 mkdirSync(config.secretsDir, { recursive: true });
@@ -60,6 +61,19 @@ onEventsChanged((e) => broadcast("events", e));
 onAccountChanged((a) => broadcast("account", a));
 onUserEvent((e) => broadcast("user", e));
 onOpenOrdersChanged((o) => broadcast("orders", o));
+// Entradas por partida: a cada fill, avisa o navegador para recarregar
+// (de novo após 4 s e 20 s, quando o data-api já indexou a transação).
+let entriesTimers: ReturnType<typeof setTimeout>[] = [];
+onUserEvent((e: any) => {
+  if ((e?.type ?? e?.event_type) !== "trade") return;
+  const hint = () => {
+    invalidateEntries();
+    broadcast("entries-changed", { at: Date.now() });
+  };
+  hint();
+  for (const t of entriesTimers) clearTimeout(t);
+  entriesTimers = [setTimeout(hint, 4_000), setTimeout(hint, 20_000)];
+});
 setInterval(() => broadcast("status", status()), 5_000);
 
 // ---------- estáticos (build do frontend) ----------
@@ -111,6 +125,14 @@ const server = Bun.serve<WsData>({
         const { assetIds } = (await req.json()) as { assetIds: string[] };
         warmMarket(assetIds ?? []).catch(() => {});
         return json({ ok: true });
+      }
+      if (p === "/api/entries") {
+        const ids = (url.searchParams.get("conditionIds") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+        if (!ids.length) return json({ error: "conditionIds obrigatório" }, 400);
+        if (ids.length > 60) return json({ error: "conditionIds demais (máx. 60)" }, 400);
+        const sideParam = (url.searchParams.get("side") ?? "BUY").toUpperCase();
+        const side = sideParam === "ALL" || sideParam === "SELL" ? sideParam : "BUY";
+        return json(await getEntries(ids, { side }));
       }
       if (p === "/api/open-orders") return json(getOpenOrders());
       if (p === "/api/cancel" && req.method === "POST") {

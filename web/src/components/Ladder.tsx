@@ -47,7 +47,7 @@ export function Ladder(props: { assetId: string; outcome: string; idx: number; t
   return (
     <section class={`ladder side-${side()}`} classList={{ "mode-limit": limit() }}>
       <header class="ladder-head">
-        <span class="tag">{props.outcome.length > 3 ? `TIME ${props.idx + 1}` : "LADO"}</span>
+        <span class="tag">{/^(yes|no|over|under|sim|não)$/i.test(props.outcome) ? "LADO" : `TIME ${props.idx + 1}`}</span>
         <strong class="ellipsis">{props.outcome}</strong>
         <span class="grow" />
         <span class="age muted" title="Segundos desde a última atualização do book">{age() ?? "–"}s</span>

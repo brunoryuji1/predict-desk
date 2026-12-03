@@ -66,7 +66,16 @@ export type OpenOrder = {
   remaining: number;
   createdAt: string;
 };
-export type Holder = { wallet: string; name: string; amount: number; avgPrice: number | null; value: number | null; pnl: number | null };
+/** Resposta de /api/holders, por assetId: Top N + totais de custo. */
+export type HolderGroup = {
+  top: Holder[];
+  topTotal: number | null;
+  topPartial: boolean;
+  total: number | null;
+  totalPartial: boolean;
+  totalCount?: number;
+};
+export type Holder = { wallet: string; name: string; amount: number; avgPrice: number | null; cost: number | null; odd: number | null; value: number | null; pnl: number | null; lastBuy: { ts: number; price: number; size: number } | null };
 export type OrderResult = {
   clientId: string;
   ok: boolean;
@@ -106,7 +115,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  holders: (conditionId: string) => req<Record<string, Holder[]>>(`/api/holders?conditionId=${conditionId}`),
+  holders: (conditionId: string) => req<Record<string, HolderGroup>>(`/api/holders?conditionId=${conditionId}`),
   warm: (assetIds: string[]) => req(`/api/warm`, { method: "POST", body: JSON.stringify({ assetIds }) }).catch(() => {}),
   refreshAccount: () => req<Account>(`/api/account?refresh=1`).then((a) => setAccount(reconcile(a, { key: "assetId" }))),
   order: (o: {
@@ -120,6 +129,9 @@ export const api = {
   }) => req<OrderResult>(`/api/order`, { method: "POST", body: JSON.stringify(o) }),
   cancel: (c: { orderId?: string; assetId?: string }) =>
     req<{ canceled?: string[]; ms: number }>(`/api/cancel`, { method: "POST", body: JSON.stringify(c) }),
+  /** Entradas (fills de compra) da conta nos mercados informados. */
+  entries: (conditionIds: string[]) =>
+    req<DeskEntry[]>(`/api/entries?conditionIds=${encodeURIComponent(conditionIds.join(","))}`),
 };
 
 // ---------- WS do servidor local ----------
@@ -141,6 +153,7 @@ function connect() {
     else if (type === "status") setStatus(data as Status);
     else if (type === "orders") setOpenOrders(data as OpenOrder[]);
     else if (type === "user") for (const l of userListeners) l(data);
+    else if (type === "entries-changed") bumpEntries();
   };
   ws.onclose = () => {
     clearInterval(ping);
@@ -150,3 +163,26 @@ function connect() {
   };
 }
 connect();
+
+// ---------- entradas por partida ----------
+export type DeskEntry = {
+  id: string;
+  time: number; // epoch ms
+  conditionId: string;
+  assetId: string;
+  outcome: string;
+  title: string;
+  group?: string;
+  side: "BUY" | "SELL";
+  shares: number;
+  price: number; // preço médio (0–1); odd = 1/price
+  cost: number; // USD
+  feeBps?: number;
+  txHash: string;
+  source: "activity" | "clob";
+};
+/** Incrementa quando o servidor avisa de um fill novo ("entries-changed"): quem mostra entradas recarrega. */
+export const [entriesVersion, setEntriesVersion] = createSignal(0);
+function bumpEntries() {
+  setEntriesVersion((v) => v + 1);
+}

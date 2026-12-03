@@ -10,7 +10,7 @@ const [overId, setOverId] = createSignal<string | null>(null);
 import { boLabel, sportLabel } from "../format";
 import { Ladder } from "./Ladder";
 import { Holders } from "./Holders";
-import { Positions } from "./Positions";
+import { Entries } from "./Entries";
 
 export function Panel(props: { eventId: string; marketId: string }) {
   const ev = createMemo(() => events.find((e) => e.id === props.eventId));
@@ -174,10 +174,11 @@ export function Panel(props: { eventId: string; marketId: string }) {
                   </For>
                 </div>
                 <Holders market={m()} />
-                <Positions conditionIds={e().markets.map((x) => x.conditionId)} tick={m().tickSize} />
               </>
             )}
           </Show>
+          {/* Fora do <Show market>: trocar mercado ou modo não remonta nem limpa as entradas/ordens. */}
+          <Entries event={e()} />
         </article>
       )}
     </Show>

@@ -8,7 +8,7 @@ export type DeskMarket = {
   id: string;
   conditionId: string;
   question: string;
-  group: string; // ex.: "Match Winner", "Game 2 Winner"
+  group: string; // rótulo PT: "Vencedor da série", "Mapa 2", "Total de mapas 2,5", "Handicap X −1,5"
   type: string; // sportsMarketType: moneyline, child_moneyline, totals…
   outcomes: string[];
   assetIds: string[]; // um por outcome (tokenId v1 ou positionId v2)
@@ -43,7 +43,8 @@ let lastHash = "";
 const listeners = new Set<(evts: DeskEvent[]) => void>();
 
 // Códigos exatos da Gamma (/sports). Regex por nome pegava futebol ("League One") e críquete ("CSA T20").
-export const WANTED = new Set(["dota2", "cs2", "lol", "val"]);
+// Só Dota 2 (padrão) e CS2 (opcional na interface). LoL/Valorant ficam fora do catálogo.
+export const WANTED = new Set(["dota2", "cs2"]);
 const ESPORTS_TAG = "64";
 
 function parseJsonArray(v: unknown): string[] {
@@ -105,18 +106,49 @@ function normalizeMarket(m: any): DeskMarket | null {
 
 const MATCH_TYPES = new Set(["moneyline", "child_moneyline"]);
 /** Só partidas: descarta mercados de "futuros"/curiosidade (ex.: "Will Faker win MVP in 2026?"). */
-const isMatch = (e: DeskEvent) => e.teams.length >= 2 || e.markets.some((m) => MATCH_TYPES.has(m.type));
+const isMatch = (e: DeskEvent) => e.markets.some((m) => MATCH_TYPES.has(m.type));
 
-const TYPE_ORDER: Record<string, number> = { moneyline: 0, child_moneyline: 1, totals: 2, spreads: 3 };
+const fLine = (v: number) => String(Math.abs(v)).replace(".", ",");
+const mapNumber = (m: DeskMarket) => Number(/(?:map|game|mapa|jogo)\s*(\d+)/i.exec(m.group || m.question)?.[1] ?? 99);
+
+type Ranked = { m: DeskMarket; rank: number };
+/**
+ * Catálogo do Bruno: vencedor da série, vencedores de mapa disponíveis, total de mapas 2,5 e handicaps.
+ * Devolve o mercado com rótulo em português e chave de ordenação, ou null para descartar
+ * (kills, roshan, rampage, par/ímpar, futuros…). Outcomes/assetIds não são reordenados.
+ */
+function classify(m: DeskMarket): Ranked | null {
+  switch (m.type) {
+    case "moneyline":
+      return { m: { ...m, group: "Vencedor da série" }, rank: 0 };
+    case "child_moneyline": {
+      const n = mapNumber(m);
+      return { m: { ...m, group: n < 99 ? `Mapa ${n}` : m.group }, rank: 100 + n };
+    }
+    case "totals":
+      // Só "O/U 2.5 Games" (total de mapas). Outros totais ficam fora.
+      if (m.line !== 2.5) return null;
+      return { m: { ...m, group: "Total de mapas 2,5" }, rank: 300 };
+    case "map_handicap":
+    case "spreads": {
+      // Gamma: line -1.5 = handicap do 1º outcome (outcomes[0] −1,5 / outcomes[1] +1,5).
+      if (m.line == null || !Number.isFinite(m.line)) return null;
+      const sign = m.line < 0 ? "−" : "+";
+      return { m: { ...m, group: `Handicap ${m.outcomes[0]} ${sign}${fLine(m.line)}` }, rank: 400 + Math.abs(m.line) };
+    }
+    default:
+      return null;
+  }
+}
 
 function normalizeEvent(e: any, sport: SportInfo): DeskEvent {
   const markets = (e.markets ?? [])
     .map(normalizeMarket)
-    .filter((m: DeskMarket | null): m is DeskMarket => !!m && !m.closed)
-    .sort(
-      (a: DeskMarket, b: DeskMarket) =>
-        (TYPE_ORDER[a.type] ?? 9) - (TYPE_ORDER[b.type] ?? 9) || a.group.localeCompare(b.group, "pt", { numeric: true }),
-    );
+    .filter((m: DeskMarket | null): m is DeskMarket => !!m && !m.closed && m.acceptingOrders)
+    .map(classify)
+    .filter((x: Ranked | null): x is Ranked => !!x)
+    .sort((a: Ranked, b: Ranked) => a.rank - b.rank || a.m.group.localeCompare(b.m.group, "pt"))
+    .map((x: Ranked) => x.m);
   return {
     id: String(e.id),
     slug: String(e.slug),
@@ -173,11 +205,15 @@ export async function refreshEvents(): Promise<void> {
   }
 }
 
+const startMs = (e: DeskEvent) => {
+  const t = e.startTime ? Date.parse(e.startTime) : NaN;
+  return Number.isFinite(t) ? t : Number.MAX_SAFE_INTEGER;
+};
+/** Ao vivo primeiro; depois por horário de início. Encerradas ficam fora. */
 export function listEvents(): DeskEvent[] {
-  return [...events.values()].sort((a, b) => {
-    if (a.live !== b.live) return a.live ? -1 : 1;
-    return String(a.startTime ?? "").localeCompare(String(b.startTime ?? ""));
-  });
+  return [...events.values()]
+    .filter((e) => !e.ended)
+    .sort((a, b) => (a.live !== b.live ? (a.live ? -1 : 1) : startMs(a) - startMs(b)));
 }
 
 export function findMarketByAsset(assetId: string): DeskMarket | undefined {

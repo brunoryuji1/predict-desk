@@ -12,7 +12,8 @@ type Persisted = {
   orderType: "FAK" | "FOK";
   panelMode: Record<string, "market" | "limit">; // por partida (eventId)
   menuOpen: boolean;
-  sports: Record<string, boolean>;
+  sports: Record<string, boolean>; // legado (não usado): Dota 2 sempre visível
+  includeCs2: boolean; // CS2 é opcional e começa desligado
   confirmBigOrders: number;
 };
 const defaults: Persisted = {
@@ -25,6 +26,7 @@ const defaults: Persisted = {
   panelMode: {},
   menuOpen: false,
   sports: {},
+  includeCs2: false,
   confirmBigOrders: 200,
 };
 let saved: Partial<Persisted> = {};
@@ -34,6 +36,15 @@ try {
 
 // Presets fixos da mesa (não herdam valores antigos salvos no navegador).
 export const [prefs, setPrefs] = createStore<Persisted>({ ...defaults, ...saved, presets: defaults.presets });
+
+// ---------- esportes ----------
+// Dota 2 é o padrão e sempre aparece; CS2 só com "Incluir CS2" ligado (pref nova, então
+// preferências antigas salvas em `sports` não religam o CS2).
+export const sportVisible = (sport: string) => (sport === "cs2" || sport === "csgo" ? prefs.includeCs2 === true : true);
+export function setIncludeCs2(on: boolean) {
+  setPrefs("includeCs2", on);
+  persist();
+}
 
 // ---------- stake por mesa ----------
 export const DEFAULT_STAKE = 1;
