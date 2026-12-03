@@ -39,3 +39,18 @@
 }
 .ent-btn:hover:not(:disabled) { border-color: #46506a; }
 .ent-cancel { color: var(--bad); }
+
+/* Ordens abertas: Mercado / time | Odd | Valor pendente | Status | ✕ (um clique cancela). */
+.ent-orders th:nth-child(1) { width: auto; }
+.ent-orders th:nth-child(2) { width: 40px; }
+.ent-orders th:nth-child(3) { width: 96px; }
+.ent-orders th:nth-child(4) { width: 70px; }
+.ent-orders th:nth-child(5) { width: 30px; }
+.ent-sidetag { font-weight: 400; text-transform: none; color: var(--muted); font-size: 10.5px; }
+.ent-x-cell { text-align: right !important; }
+.ent-x {
+  width: 22px; height: 22px; padding: 0; border-radius: 5px; cursor: pointer; font-size: 11px; line-height: 1;
+  background: var(--bg3); border: 1px solid var(--line); color: var(--text);
+}
+.ent-x:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
+.ent-x:disabled { opacity: 0.5; cursor: default; }

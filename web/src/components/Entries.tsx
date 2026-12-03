@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { account, api, entriesVersion, openOrders, status, type DeskEntry, type DeskEvent, type DeskMarket, type OpenOrder } from "../api";
 import { bestAsk, bestBid, subscribe, useBook } from "../marketWs";
 import { fCents, fLisbon, fLisbonTime, fOdd, fSigned, fUsd, sameLisbonDay } from "../format";
-import { busy, cashoutEntry, confirmCancelOrder } from "../trade";
+import { busy, cancelOrders, cashoutEntry } from "../trade";
 import "./entries.css";
 
 // Cache por partida (sobrevive a remontagens do painel: a lista nunca "pisca" vazia).
@@ -39,15 +39,22 @@ function opponentOf(ev: DeskEvent, m: DeskMarket | undefined, outcome: string): 
 }
 
 /** Célula "Mercado / time": mercado da previsão, time, vs oponente e data. */
-function MarketCell(props: { ev: DeskEvent; m: DeskMarket | undefined; title: string; outcome: string; time: number | null }) {
+function MarketCell(props: { ev: DeskEvent; m: DeskMarket | undefined; title: string; outcome: string; time?: number | null; side?: string }) {
   const opp = () => opponentOf(props.ev, props.m, props.outcome);
   const matchup = () => (props.ev.teams.length >= 2 ? `${props.ev.teams[0].name} x ${props.ev.teams[1].name}` : null);
   return (
     <td class="ent-side">
       <div class="ent-mkt ellipsis" title={props.title}>{props.m?.group ?? props.title}</div>
-      <div class="ent-team ellipsis">{props.outcome}</div>
+      <div class="ent-team ellipsis">
+        {props.outcome}
+        <Show when={props.side}>
+          <span class="ent-sidetag"> · {props.side}</span>
+        </Show>
+      </div>
       <div class="ent-opp ellipsis">{opp() ? `vs ${opp()}` : (matchup() ?? "")}</div>
-      <div class="ent-when">{props.time ? fWhen(props.time) : "—"}</div>
+      <Show when={props.time !== undefined}>
+        <div class="ent-when">{props.time ? fWhen(props.time) : "—"}</div>
+      </Show>
     </td>
   );
 }
@@ -114,17 +121,20 @@ function OrderRow(props: { o: OpenOrder; ev: DeskEvent }) {
   const idx = () => m()?.assetIds.indexOf(props.o.assetId) ?? -1;
   const outcome = () => (idx() >= 0 ? m()!.outcomes[idx()] : "?");
   const isBusy = () => !!busy()[`cancel:${props.o.id}`];
-  const cancel = () => confirmCancelOrder({ ...props.o, outcome: outcome(), market: m()?.group });
+  // Um clique no X cancela na hora (sem janela de confirmação).
+  const cancel = () => cancelOrders({ orderId: props.o.id }, "Ordem");
+  const pct = () => Math.round((props.o.matched / props.o.size) * 100);
   return (
     <tr classList={{ "ent-a": idx() === 0, "ent-b": idx() === 1 }}>
-      <MarketCell ev={props.ev} m={m()} title={m()?.question ?? ""} outcome={outcome()} time={orderTime(props.o.createdAt)} />
-      <td title={fCents(props.o.price)}>{props.o.side === "SELL" ? "V " : ""}{fOdd(props.o.price)}</td>
-      <td>$ {fUsd(props.o.remaining * props.o.price)}</td>
-      <td title={props.o.matched > 0 ? `${fUsd(props.o.matched)} de ${fUsd(props.o.size)} sh já executadas` : ""}>$ {fUsd(props.o.remaining)}</td>
-      <td class="ent-now muted">{props.o.matched > 0 ? `parcial ${Math.round((props.o.matched / props.o.size) * 100)}%` : "no book"}</td>
-      <td>
-        <button class="btn ent-btn ent-cancel" disabled={isBusy()} onClick={cancel}>
-          {isBusy() ? "…" : "Cancelar"}
+      <MarketCell ev={props.ev} m={m()} title={m()?.question ?? ""} outcome={outcome()} side={props.o.side === "SELL" ? "Venda" : "Compra"} />
+      <td title={fCents(props.o.price)}>{fOdd(props.o.price)}</td>
+      <td title={`${fUsd(props.o.remaining)} shares a ${fCents(props.o.price)}${orderTime(props.o.createdAt) ? ` · desde ${fLisbon(orderTime(props.o.createdAt)!)}` : ""}`}>US$ {fUsd(props.o.remaining * props.o.price)}</td>
+      <td title={props.o.matched > 0 ? `${fUsd(props.o.matched)} de ${fUsd(props.o.size)} sh já executadas` : ""}>
+        {props.o.matched > 0 ? `Parcial ${pct()}%` : "Em aberto"}
+      </td>
+      <td class="ent-x-cell">
+        <button class="ent-x" disabled={isBusy()} title="Cancelar esta ordem" aria-label="Cancelar ordem" onClick={cancel}>
+          {isBusy() ? "…" : "✕"}
         </button>
       </td>
     </tr>
@@ -253,13 +263,12 @@ export function Entries(props: { event: DeskEvent }) {
           <span class="section-title">Ordens abertas</span>
           <span class="muted">{orders().length}</span>
         </div>
-        <table class="ent-table">
+        <table class="ent-table ent-orders">
           <thead>
             <tr>
               <th>Mercado / time</th>
-              <th>Odds</th>
-              <th>No book</th>
-              <th>A ganhar</th>
+              <th>Odd</th>
+              <th>Valor pendente</th>
               <th>Status</th>
               <th />
             </tr>
