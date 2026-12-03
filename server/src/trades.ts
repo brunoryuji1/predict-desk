@@ -25,6 +25,20 @@ export type DeskEntry = {
 
 const num = (v: unknown) => (v == null || v === "" ? 0 : Number(v));
 const keyOf = (tx: string, assetId: string, shares: number) => `${tx}:${assetId}:${shares.toFixed(6)}`;
+/**
+ * A Polymarket pode liquidar várias ordens suas na MESMA transação (ex.: duas compras de $10 no mesmo preço):
+ * tx + asset + shares ficam idênticos. Numera as repetições (":0", ":1"…) para cada fill virar uma linha.
+ * As duas fontes numeram do mesmo jeito, então a 2ª compra do CLOB casa com a 2ª do histórico.
+ */
+function numberRepeats(list: DeskEntry[]): DeskEntry[] {
+  const seen = new Map<string, number>();
+  for (const e of list) {
+    const n = seen.get(e.id) ?? 0;
+    seen.set(e.id, n + 1);
+    e.id = `${e.id}:${n}`;
+  }
+  return list;
+}
 
 const CACHE_MS = 8_000;
 const RECENT_WINDOW_S = 15 * 60; // fills do CLOB considerados "recentes" (podem ainda não estar no data-api)
@@ -151,9 +165,9 @@ async function load(conditionIds: string[]): Promise<DeskEntry[]> {
     log.warn(`entradas (atividade): ${describeError(act.reason)}`);
     throw act.reason;
   }
-  for (const e of act.value) byId.set(e.id, e);
+  for (const e of numberRepeats(act.value)) byId.set(e.id, e);
   if (clob.status === "fulfilled") {
-    for (const e of clob.value) {
+    for (const e of numberRepeats(clob.value)) {
       const prev = byId.get(e.id);
       if (prev) {
         if (e.feeBps != null) prev.feeBps = e.feeBps;

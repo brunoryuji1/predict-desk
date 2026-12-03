@@ -134,7 +134,7 @@ export const api = {
     req<{ canceled?: string[]; ms: number }>(`/api/cancel`, { method: "POST", body: JSON.stringify(c) }),
   /** Entradas (fills de compra) da conta nos mercados informados. */
   entries: (conditionIds: string[]) =>
-    req<DeskEntry[]>(`/api/entries?conditionIds=${encodeURIComponent(conditionIds.join(","))}`),
+    req<DeskEntry[]>(`/api/entries?side=ALL&conditionIds=${encodeURIComponent(conditionIds.join(","))}`),
 };
 
 // ---------- WS do servidor local ----------

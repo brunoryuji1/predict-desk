@@ -5,6 +5,7 @@ import { account, api, entriesVersion, openOrders, status, type DeskEntry, type 
 import { bestAsk, bestBid, subscribe, useBook } from "../marketWs";
 import { fCents, fLisbon, fLisbonTime, fOdd, fSigned, fUsd, sameLisbonDay } from "../format";
 import { busy, cancelOrders, cashoutEntry, soldAt } from "../trade";
+import { openEntries } from "../openEntries";
 import "./entries.css";
 
 // Cache por partida (sobrevive a remontagens do painel: a lista nunca "pisca" vazia).
@@ -78,7 +79,6 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
 
   const isBusy = () => !!busy()[`sellEntry:${props.e.id}`] || !!busy()[`sell:${props.e.assetId}`];
   const redeemable = () => !!pos()?.redeemable;
-  const sellable = () => Math.min(props.e.shares, held());
   const label = () => m()?.group ?? props.e.title;
 
   return (
@@ -97,16 +97,8 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
       <td>
         <button
           class="btn ent-btn"
-          disabled={isBusy() || redeemable() || sellable() <= 0}
-          title={
-            redeemable()
-              ? "Mercado resolvido: resgate na Polymarket"
-              : held() <= 0
-                ? "Sem shares deste lado em carteira (já vendido)"
-                : held() < props.e.shares - 1e-6
-                  ? `Só ${fUsd(held())} sh em carteira: o cashout vende no máximo isso`
-                  : "Cotar e vender esta entrada"
-          }
+          disabled={isBusy() || redeemable()}
+          title={redeemable() ? "Mercado resolvido: resgate na Polymarket" : "Cotar e vender esta entrada (limitado ao saldo real em carteira)"}
           onClick={() => cashoutEntry(props.e, held(), tick(), label())}
         >
           {isBusy() ? "…" : "Cashout"}
@@ -212,14 +204,7 @@ export function Entries(props: { event: DeskEvent }) {
 
   // Só entradas ainda em carteira: some quando o cashout vendeu tudo (na hora) ou quando a conta,
   // atualizada depois da compra, já não tem shares desse lado (vendido em outro lugar).
-  const open = createMemo(() =>
-    list().filter((e) => {
-      const s = soldAt()[e.assetId];
-      if (s && e.time <= s) return false;
-      const held = account.positions.find((p) => p.assetId === e.assetId)?.size ?? 0;
-      return !(held < 0.01 && account.updatedAt - e.time > 20_000);
-    }),
-  );
+  const open = createMemo(() => openEntries(list(), soldAt()));
 
   const totals = createMemo(() => {
     let cost = 0, win = 0;
