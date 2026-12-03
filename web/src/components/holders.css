@@ -1,35 +1,45 @@
-/* Holder scout: duas colunas (~230px cada), 6 linhas fixas por time.
+/* Holder scout: duas colunas, 6 linhas fixas por time. Visual sóbrio (sem bordas coloridas):
+   cor só nos valores de total, na odd da última compra e no P/L, em tons suaves.
    Sobrescreve as regras .holders de styles.css só dentro de .holders.hx. */
-.holders.hx { font-size: 10.5px; gap: 8px; }
+.holders.hx {
+  --hx-a: #7aa7d6; --hx-b: #d07a86; --hx-pos: #79c08f; --hx-neg: #cf7b7b; --hx-sep: rgba(255, 255, 255, 0.05);
+  font-size: 10.5px; gap: 8px;
+}
+.holders.hx .holders-col {
+  background: rgba(0, 0, 0, 0.14); border: 1px solid var(--hx-sep); border-radius: 6px; padding: 5px 6px 2px;
+}
 .holders.hx .hx-head {
   display: flex; justify-content: space-between; align-items: baseline; gap: 4px;
-  padding: 1px 2px 3px; white-space: nowrap; min-width: 0;
+  padding: 0 2px 4px; white-space: nowrap; min-width: 0; color: var(--text);
 }
 .holders.hx .hx-head > span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.holders.hx .hx-total { color: var(--muted); flex-shrink: 1; }
-.holders.hx .side-a .hx-head b { color: var(--a); }
-.holders.hx .side-b .hx-head b { color: var(--b); }
-.holders.hx .side-a table { border-top: 2px solid var(--a); }
-.holders.hx .side-b table { border-top: 2px solid var(--b); }
+.holders.hx .hx-head b { font-weight: 600; }
+.holders.hx .hx-total { color: var(--text); flex-shrink: 1; }
+.holders.hx .side-a .hx-head b { color: var(--hx-a); }
+.holders.hx .side-b .hx-head b { color: var(--hx-b); }
 
 .holders.hx table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.holders.hx th { font-size: 9.5px; padding: 2px 2px 1px; }
+.holders.hx th { font-size: 9.5px; padding: 2px 2px 3px; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--hx-sep); }
 .holders.hx th:nth-child(1) { width: 29%; }
 .holders.hx th:nth-child(2) { width: 17%; }
 .holders.hx th:nth-child(3) { width: 14%; }
 .holders.hx th:nth-child(4) { width: 13%; }
 .holders.hx th:nth-child(5) { width: 27%; }
-.holders.hx td { height: 24px; padding: 0 2px; vertical-align: middle; line-height: 1.1; }
+.holders.hx td {
+  height: 24px; padding: 0 2px; vertical-align: middle; line-height: 1.1;
+  border-top: none; border-bottom: 1px solid var(--hx-sep); color: #c9cdd6;
+}
+.holders.hx tr:last-child td { border-bottom: none; }
 .holders.hx td:first-child a { color: inherit; text-decoration: none; }
-.holders.hx td:first-child a:hover { text-decoration: underline; }
-.holders.hx .side-a td:first-child a:hover { color: var(--a); }
-.holders.hx .side-b td:first-child a:hover { color: var(--b); }
+.holders.hx td:first-child a:hover { text-decoration: underline; color: var(--text); }
 .holders.hx .hx-rank { color: var(--muted); margin-right: 3px; font-variant-numeric: tabular-nums; }
-.holders.hx .side-a .hx-rank { color: var(--a); }
-.holders.hx .side-b .hx-rank { color: var(--b); }
+.holders.hx td.pos { color: var(--hx-pos); }
+.holders.hx td.neg { color: var(--hx-neg); }
 
-/* Última compra: hora em cima, odd pequena embaixo. */
+/* Última compra: hora em cima, odd pequena embaixo na cor (suave) do time. */
 .holders.hx td.hx-buy { text-align: right; }
 .holders.hx .hx-buy-t, .holders.hx .hx-buy-o { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .holders.hx .hx-buy-t { font-size: 10px; }
 .holders.hx .hx-buy-o { font-size: 9px; color: var(--muted); }
+.holders.hx .side-a .hx-buy-o { color: var(--hx-a); }
+.holders.hx .side-b .hx-buy-o { color: var(--hx-b); }
