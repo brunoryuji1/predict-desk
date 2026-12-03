@@ -169,7 +169,7 @@ export function Panel(props: { eventId: string; marketId: string }) {
                 <div class="ladders" style={{ "--cols": m().assetIds.length }}>
                   <For each={m().assetIds}>
                     {(id, i) => (
-                      <Ladder assetId={id} outcome={m().outcomes[i()]} idx={i()} tick={m().tickSize} mode={mode()} stake={stake()} disabled={!tradable()} />
+                      <Ladder assetId={id} outcome={m().outcomes[i()]} idx={i()} tick={m().tickSize} mode={mode()} stake={stake()} minSize={m().minSize ?? 5} disabled={!tradable()} />
                     )}
                   </For>
                 </div>

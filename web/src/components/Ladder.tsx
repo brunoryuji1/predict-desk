@@ -3,6 +3,7 @@ import { bestAsk, bestBid, topAsks, topBids, useBook, type Level } from "../mark
 import { fCents, fOdd, fUsd } from "../format";
 import { buy, busy, cancelOrders, placeLimit } from "../trade";
 import { openOrders } from "../api";
+import { toast } from "../state";
 import { now } from "./clock";
 
 // Market: compra a mercado varrendo as ofertas de venda (asks).
@@ -11,7 +12,7 @@ export const DEPTH = { market: 8, limit: 15 } as const;
 
 const key = (p: number) => p.toFixed(4);
 
-export function Ladder(props: { assetId: string; outcome: string; idx: number; tick: number; mode: "market" | "limit"; stake: number; disabled: boolean }) {
+export function Ladder(props: { assetId: string; outcome: string; idx: number; tick: number; mode: "market" | "limit"; stake: number; minSize: number; disabled: boolean }) {
   const limit = () => props.mode === "limit";
   const book = createMemo(() => {
     const b = useBook(props.assetId);
@@ -45,8 +46,20 @@ export function Ladder(props: { assetId: string; outcome: string; idx: number; t
       ? Object.entries(busy()).some(([k, v]) => v && k.startsWith(`limit:${props.assetId}:`))
       : buying();
 
+  // Ordem limite exige no mínimo minSize shares (Polymarket: 5). Stake / preço abaixo disso é rejeitado.
+  // Não aumentamos o stake por conta própria: a linha fica marcada e o clique só explica.
+  const belowMin = (price: number) => limit() && props.stake / price < props.minSize - 1e-9;
+  const minUsd = (price: number) => Math.ceil(props.minSize * price * 100) / 100;
+
   const onRow = (price: number) =>
-    limit()
+    belowMin(price)
+      ? toast(
+          "err",
+          `Stake pequeno para limit a ${fOdd(price)}`,
+          `A Polymarket exige no mínimo ${props.minSize} shares por ordem limite: $${fUsd(props.stake)} a ${fCents(price)} dá só ${fUsd(props.stake / price)} shares. Use pelo menos $${fUsd(minUsd(price))} nesta odd.`,
+          8000,
+        )
+      : limit()
       ? placeLimit(props.assetId, props.outcome, price, props.stake)
       : buy(props.assetId, props.outcome, props.tick, props.stake, price);
 
@@ -87,10 +100,12 @@ export function Ladder(props: { assetId: string; outcome: string; idx: number; t
             return (
               <button
                 class="row"
-                classList={{ mine: !!my() }}
+                classList={{ mine: !!my(), "below-min": belowMin(l().price) }}
                 disabled={props.disabled || rowBusy(l().price)}
                 title={
-                  limit()
+                  belowMin(l().price)
+                    ? `Abaixo do mínimo: ordem limite precisa de ${props.minSize} shares (pelo menos $${fUsd(minUsd(l().price))} nesta odd)`
+                    : limit()
                     ? `Ordem limite: comprar $${fUsd(props.stake)} a ${fCents(l().price)} (fica no book)`
                     : `Comprar $${fUsd(props.stake)} aceitando até ${fCents(l().price)}`
                 }
@@ -101,6 +116,9 @@ export function Ladder(props: { assetId: string; outcome: string; idx: number; t
                 <span class="cents">{fCents(l().price)}</span>
                 <Show when={my()}>
                   <span class="my" title="Minha ordem neste preço">meu ${fUsd(my()!)}</span>
+                </Show>
+                <Show when={belowMin(l().price)}>
+                  <span class="min" title="Stake mínimo nesta odd">mín ${fUsd(minUsd(l().price))}</span>
                 </Show>
                 <span class="liq">{fUsd(l().price * l().size)}</span>
               </button>

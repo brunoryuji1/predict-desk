@@ -56,7 +56,7 @@ const FRIENDLY: [RegExp, string][] = [
   [/tick/i, "Preço fora do tick do mercado"],
   [/post.?only|cross/i, "O preço já cruzou o spread (ordem limite não executa a mercado)"],
   [/rate.?limit|429/i, "Limite de requisições da Polymarket atingido; tente em instantes"],
-  [/min(imum)? (size|amount)|too small/i, "Valor abaixo do mínimo do mercado"],
+  [/lower than the minimum|min(imum)? (size|amount)|too small/i, "Valor abaixo do mínimo do mercado"],
 ];
 function friendly(msg: string) {
   for (const [re, txt] of FRIENDLY) if (re.test(msg)) return `${txt} · ${msg}`;
@@ -153,6 +153,13 @@ async function executeLimit(r: OrderRequest, tick: number, t0: number, builder: 
   const price = roundToTick(r.limitPrice, tick, "down");
   const size = Math.floor((r.amount! / price) * 100) / 100;
   if (!(size > 0)) throw new DeskError("BAD_REQUEST", "Quantidade inválida");
+  // A Polymarket exige um mínimo de shares por ordem limite (orderMinSize, hoje 5). Barramos antes de enviar.
+  const minSize = findMarketByAsset(r.assetId)?.minSize ?? 5;
+  if (size < minSize)
+    throw new DeskError(
+      "MIN_SIZE",
+      `Ordem limite precisa de no mínimo ${minSize} shares: ${r.amount} a ${(price * 100).toFixed(1)}¢ dá só ${size} shares. Use stake de pelo menos ${(Math.ceil(minSize * price * 100) / 100).toFixed(2)} neste preço.`,
+    );
   const { result, timings } = await withTimings(() =>
     client.placeLimitOrder({ assetId: r.assetId, side: OrderSide.BUY, price, size, postOnly: true, ...builder }),
   );

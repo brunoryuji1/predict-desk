@@ -11,6 +11,7 @@ export type DeskMarket = {
   outcomes: string[];
   assetIds: string[];
   tickSize: number;
+  minSize: number;
   negRisk: boolean;
   acceptingOrders: boolean;
   version: string;

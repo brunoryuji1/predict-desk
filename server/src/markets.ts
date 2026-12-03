@@ -13,6 +13,7 @@ export type DeskMarket = {
   outcomes: string[];
   assetIds: string[]; // um por outcome (tokenId v1 ou positionId v2)
   tickSize: number;
+  minSize: number; // mínimo de shares por ordem limite (orderMinSize; hoje 5 em todos)
   negRisk: boolean;
   acceptingOrders: boolean;
   closed: boolean;
@@ -96,6 +97,7 @@ function normalizeMarket(m: any): DeskMarket | null {
     outcomes,
     assetIds,
     tickSize: Number(m.orderPriceMinTickSize ?? 0.01),
+    minSize: Number(m.orderMinSize) > 0 ? Number(m.orderMinSize) : 5,
     negRisk: !!m.negRisk,
     acceptingOrders: m.acceptingOrders !== false,
     closed: !!m.closed,
