@@ -2,6 +2,7 @@ import { createMemo, createResource, For, Show } from "solid-js";
 import { account, api, entriesVersion, events, type DeskPosition } from "../api";
 import { MAX_PANELS, openPanel, prefs } from "../state";
 import { openEntries } from "../openEntries";
+import { Icon } from "./Icon";
 import { bestBid, simulateSell, useBook } from "../marketWs";
 import { fOdd, fSigned, fUsd } from "../format";
 import { busy, cashout } from "../trade";
@@ -68,7 +69,7 @@ function AddToDesk(props: { p: DeskPosition; onAdded?: () => void }) {
         focusPanel(f.eventId);
       }}
     >
-      {onDesk() ? "◉" : "+"}
+      <Icon name={onDesk() ? "locate" : "plus"} size={onDesk() ? 14 : 13} weight={onDesk() ? 1.5 : 1.8} />
     </button>
   );
 }

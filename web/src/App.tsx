@@ -1,3 +1,4 @@
+import { Icon } from "./components/Icon";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { account, serverUp, status } from "./api";
 import { connState, lagMs, pingMs } from "./marketWs";
@@ -77,7 +78,7 @@ export function App() {
             title="Partidas (atalho: M)"
             aria-label="Abrir menu de partidas"
           >
-            ☰
+            <Icon name="menu" size={16} />
           </button>
           <div class="brand">
             <span class="logo-mark">⌁</span> predict <span class="tab">Mesa</span>
@@ -92,8 +93,8 @@ export function App() {
             <small>Caixa</small>
             <b>US$ {fUsd(account.cash)}</b>
           </div>
-          <button class="btn" onClick={() => setShowPositions((v) => !v)} title="Atalho: P">
-            Posições ({account.positions.length})
+          <button class="btn btn-positions" classList={{ active: showPositions() }} onClick={() => setShowPositions((v) => !v)} title="Posições abertas (atalho: P)">
+            Posições <span class="count">{account.positions.length}</span>
           </button>
         </div>
         <Health />
@@ -120,7 +121,7 @@ export function App() {
         <div class="drawer">
           <div class="drawer-head">
             <b>Todas as posições</b>
-            <button class="icon" onClick={() => setShowPositions(false)}>✕</button>
+            <button class="icon icon-close" onClick={() => setShowPositions(false)} title="Fechar (P)" aria-label="Fechar posições"><Icon name="close" /></button>
           </div>
           <Positions onAdded={() => setShowPositions(false)} />
           <Show when={!account.positions.length}>

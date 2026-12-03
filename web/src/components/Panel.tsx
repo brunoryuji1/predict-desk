@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { createEffect, createMemo, For, on, onCleanup, Show } from "solid-js";
 import { api, events, status } from "../api";
 import { subscribe } from "../marketWs";
@@ -44,7 +45,7 @@ export function Panel(props: { eventId: string; marketId: string }) {
         <article class="panel">
           <div class="panel-top">
             <span class="muted">Partida encerrada ou indisponível</span>
-            <button class="icon" onClick={() => closePanel(props.eventId)}>✕</button>
+            <button class="icon icon-close" onClick={() => closePanel(props.eventId)} title="Fechar" aria-label="Fechar mesa"><Icon name="close" /></button>
           </div>
         </article>
       }
@@ -90,7 +91,7 @@ export function Panel(props: { eventId: string; marketId: string }) {
                 setOverId(null);
               }}
             >
-              ⠿
+              <Icon name="grip" />
             </span>
             <select
               class="market-select"
@@ -106,8 +107,8 @@ export function Panel(props: { eventId: string; marketId: string }) {
               <span class="score">{e().score!.split("|").slice(1, 2).join("") || e().score}</span>
             </Show>
             <span class="grow" />
-            <a class="icon" href={`https://polymarket.com/event/${e().slug}`} target="_blank" rel="noreferrer" title="Abrir na Polymarket">↗</a>
-            <button class="icon" onClick={() => closePanel(e().id)} title="Fechar">✕</button>
+            <a class="icon" href={`https://polymarket.com/event/${e().slug}`} target="_blank" rel="noreferrer" title="Abrir na Polymarket" aria-label="Abrir na Polymarket"><Icon name="external" /></a>
+            <button class="icon icon-close" onClick={() => closePanel(e().id)} title="Fechar (ordens abertas continuam no book)" aria-label="Fechar mesa"><Icon name="close" /></button>
           </div>
           <div class="panel-title">
             <span class="muted">{sportLabel(e().sport)} · {boLabel(e().title)}</span> {e().title.replace(/^[^:]+:\s*/, "").replace(/\s*\(BO\d\)/i, "")}

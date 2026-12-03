@@ -13,6 +13,9 @@
   --bad: #ef5a5a;
   --warn: #e9b949;
   --r: 6px;
+  --line-hi: #46506a; /* borda no hover */
+  --bg-hi: #2a303c; /* fundo do controle no hover */
+  --hl: inset 0 1px 0 rgba(255, 255, 255, 0.04); /* luz de cima: controle "em relevo", sem gradiente */
   font: 13px/1.35 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: dark;
 }
@@ -32,11 +35,26 @@ table { border-collapse: collapse; width: 100%; }
 .neg { color: var(--bad); }
 .btn, .icon {
   background: var(--bg3); border: 1px solid var(--line); border-radius: var(--r);
-  padding: 5px 10px; cursor: pointer;
+  padding: 5px 10px; cursor: pointer; box-shadow: var(--hl);
+  transition: background-color 90ms, border-color 90ms, color 90ms;
 }
-.btn:hover:not(:disabled), .icon:hover { border-color: #46506a; }
+.btn:hover:not(:disabled), .icon:hover { border-color: var(--line-hi); background: var(--bg-hi); }
+.btn:active:not(:disabled), .icon:active { background: var(--bg2); box-shadow: none; }
 .btn:disabled { opacity: 0.5; cursor: default; }
-.icon { padding: 2px 8px; line-height: 20px; display: inline-flex; align-items: center; }
+/* Botões de ícone: quadrados, ícone centralizado (SVG de traço, ver Icon.tsx). */
+.icon { padding: 0; width: 26px; height: 24px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.icon:hover { color: var(--text); text-decoration: none; }
+.icon-close:hover { color: var(--bad); border-color: rgba(239, 90, 90, 0.45); }
+.ico { display: block; flex: none; }
+/* Foco de teclado visível em todos os controles (mouse não mostra). */
+:where(button, a, select, input):focus-visible { outline: 2px solid var(--a); outline-offset: 1px; }
+:where(button, a, select, input):focus:not(:focus-visible) { outline: none; }
+.btn-positions { display: inline-flex; align-items: center; gap: 7px; }
+.btn-positions.active { border-color: var(--a); }
+.count {
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; background: var(--a-bg); color: #cfe4fa;
+}
 
 /* layout */
 .app { display: flex; flex-direction: column; height: 100vh; }
@@ -46,10 +64,12 @@ table { border-collapse: collapse; width: 100%; }
 }
 .top-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .menu-btn {
-  width: 32px; height: 30px; display: inline-flex; align-items: center; justify-content: center; font-size: 16px;
-  background: var(--bg3); border: 1px solid var(--line); border-radius: var(--r); cursor: pointer;
+  width: 32px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--bg3); border: 1px solid var(--line); border-radius: var(--r); cursor: pointer; box-shadow: var(--hl);
+  transition: background-color 90ms, border-color 90ms;
 }
-.menu-btn:hover, .menu-btn.active { border-color: var(--a); }
+.menu-btn:hover { border-color: var(--line-hi); background: var(--bg-hi); }
+.menu-btn.active { border-color: var(--a); color: var(--a); background: rgba(79, 159, 232, 0.1); }
 .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .logo-mark { color: var(--a); font-size: 17px; }
 .tab { font-weight: 500; font-size: 12px; border-bottom: 2px solid var(--a); padding: 3px 6px; margin-left: 6px; }
@@ -87,7 +107,8 @@ table { border-collapse: collapse; width: 100%; }
   display: flex; justify-content: space-between; gap: 6px; background: none; border: 0;
   padding: 5px 8px; border-radius: var(--r); cursor: pointer; text-align: left; color: var(--muted);
 }
-.leagues button.active, .leagues button:hover { background: var(--bg3); color: var(--text); }
+.leagues button:hover { background: var(--bg2); color: var(--text); }
+.leagues button.active { background: var(--bg3); color: var(--text); box-shadow: inset 2px 0 var(--a); }
 .section-title { font-weight: 700; display: flex; justify-content: space-between; gap: 8px; padding: 4px 2px; font-size: 12px; }
 .matches { overflow: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; min-height: 0; }
 .match {
@@ -95,8 +116,11 @@ table { border-collapse: collapse; width: 100%; }
   text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 4px;
   contain: content; flex: none;
 }
-.match:hover { border-color: #46506a; }
-.match.selected { border-color: var(--a); }
+.match { transition: background-color 90ms, border-color 90ms; }
+.match:hover { border-color: var(--line-hi); background: #20242c; }
+/* Na mesa: barra azul à esquerda + fundo levemente azulado (antes era só a borda inteira azul). */
+.match.selected { border-color: rgba(79, 159, 232, 0.55); background: rgba(79, 159, 232, 0.07); box-shadow: inset 3px 0 var(--a); }
+.match.selected:hover { border-color: var(--a); }
 .team { display: flex; align-items: center; gap: 7px; font-weight: 600; }
 .logo { width: 18px; height: 18px; object-fit: contain; flex: none; }
 .logo.ph { background: var(--bg3); border-radius: 3px; }
@@ -115,7 +139,7 @@ table { border-collapse: collapse; width: 100%; }
 }
 .panel-top { display: flex; align-items: center; gap: 6px; min-height: 26px; }
 .drag-handle {
-  cursor: grab; color: var(--muted); font-size: 15px; line-height: 1; padding: 4px 3px; border-radius: 4px; user-select: none;
+  cursor: grab; color: var(--muted); line-height: 1; padding: 4px 3px; border-radius: 4px; user-select: none; display: inline-flex;
 }
 .drag-handle:hover { color: var(--text); background: var(--bg3); }
 .drag-handle:active { cursor: grabbing; }
@@ -123,7 +147,9 @@ table { border-collapse: collapse; width: 100%; }
 .panel.drop-target { outline: 2px dashed var(--a); outline-offset: 3px; }
 .market-select, .otype {
   background: var(--bg3); border: 1px solid var(--line); border-radius: var(--r); padding: 3px 6px; max-width: 200px;
+  box-shadow: var(--hl); cursor: pointer; transition: border-color 90ms;
 }
+.market-select:hover, .otype:hover { border-color: var(--line-hi); }
 .live-pill { font-size: 11px; white-space: nowrap; }
 .score { font-weight: 700; font-variant-numeric: tabular-nums; }
 .panel-title { font-weight: 700; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -207,16 +233,20 @@ table { border-collapse: collapse; width: 100%; }
 .positions td:first-child { max-width: 150px; }
 .panel .positions { font-size: 11px; }
 /* "+" da tela de posições: coloca a partida na mesa (◉ = já está). */
-.positions td.pos-add-cell { width: 28px; padding-right: 0; }
-.pos-add {
-  width: 22px; height: 22px; padding: 0; border-radius: 5px; font-size: 14px; line-height: 1; cursor: pointer;
-  background: var(--bg3); border: 1px solid var(--line); color: var(--text);
-}
-.pos-add:hover:not(:disabled) { border-color: var(--accent, #6b8cff); color: var(--accent, #6b8cff); }
-.pos-add.on { color: var(--ok); font-size: 11px; }
+.positions td.pos-add-cell { width: 30px; padding-right: 0; }
+.positions td.pos-add-cell + td { max-width: 250px; }
+.pos-add { width: 24px; height: 24px; color: var(--text); }
+.pos-add:hover:not(:disabled) { border-color: var(--a); color: var(--a); background: rgba(79, 159, 232, 0.1); }
+/* Já na mesa: mira verde em fundo verde suave. */
+.pos-add.on { color: var(--ok); border-color: rgba(51, 196, 141, 0.35); background: rgba(51, 196, 141, 0.08); }
+.pos-add.on:hover:not(:disabled) { color: var(--ok); border-color: var(--ok); background: rgba(51, 196, 141, 0.14); }
 .pos-add:disabled { opacity: 0.35; cursor: default; }
 .panel.flash { animation: panel-flash 1.2s ease-out; }
-@keyframes panel-flash { 0%, 40% { box-shadow: 0 0 0 2px var(--accent, #6b8cff); } 100% { box-shadow: 0 0 0 0 transparent; } }
+@keyframes panel-flash { 0%, 40% { box-shadow: 0 0 0 2px var(--a); } 100% { box-shadow: 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) {
+  .panel.flash { animation: none; box-shadow: 0 0 0 2px var(--a); }
+  .btn, .icon, .menu-btn, .match, .market-select, .otype { transition: none; }
+}
 .panel .positions td { padding: 3px 4px; }
 .drawer {
   position: fixed; right: 0; top: 43px; bottom: 0; width: 620px; background: var(--bg2);
