@@ -18,8 +18,8 @@ type Persisted = {
 };
 const defaults: Persisted = {
   desk: [],
-  presets: [1, 2, 4, 10],
-  stake: 1,
+  presets: [5, 10, 20, 30, 100],
+  stake: 5,
   panelStake: {},
   slippageTicks: 3,
   orderType: "FAK",
@@ -47,7 +47,7 @@ export function setIncludeCs2(on: boolean) {
 }
 
 // ---------- stake por mesa ----------
-export const DEFAULT_STAKE = 1;
+export const DEFAULT_STAKE = 5;
 export const stakeOf = (eventId: string) => prefs.panelStake[eventId] ?? DEFAULT_STAKE;
 export function setStake(eventId: string, v: number) {
   setPrefs("panelStake", eventId, Number.isFinite(v) && v > 0 ? v : DEFAULT_STAKE);

@@ -46,7 +46,7 @@ export function App() {
     persist();
   };
 
-  // Atalhos: 1–4 = preset de stake da mesa sob o mouse. M abre/fecha o menu de partidas. P abre as posições. Esc fecha gavetas.
+  // Atalhos: 1–5 = preset de stake da mesa sob o mouse. M abre/fecha o menu de partidas. P abre as posições. Esc fecha gavetas.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
