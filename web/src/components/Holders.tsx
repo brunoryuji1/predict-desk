@@ -9,10 +9,8 @@ export const MAX_HOLDERS = 6;
 const money = (v: number | null | undefined) => (v == null ? "—" : `$${fK(v)}`);
 const signed = (v: number | null | undefined) => (v == null ? "—" : `${v < 0 ? "−" : "+"}$${fK(Math.abs(v))}`);
 
-function buyTime(ts: number) {
-  const d = new Date(ts);
-  return sameLisbonDay(d, new Date()) ? fLisbonTime(d) : fLisbon(d).replace(",", "");
-}
+/** Só a hora (Lisboa); a data completa fica no tooltip. */
+const buyTime = (ts: number) => fLisbonTime(new Date(ts));
 
 export function Holders(props: { market: DeskMarket }) {
   const [data, { refetch }] = createResource(
