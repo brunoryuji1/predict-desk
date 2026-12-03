@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { events, type DeskEvent } from "../api";
-import { MAX_PANELS, openPanel, prefs, setIncludeCs2, sportVisible } from "../state";
+import { closePanel, MAX_PANELS, openPanel, prefs, setIncludeCs2, sportVisible } from "../state";
 import { boLabel, fStart, sportLabel } from "../format";
 
 function defaultMarket(e: DeskEvent) {
@@ -116,7 +116,10 @@ export function Sidebar() {
               <button
                 class="match"
                 classList={{ selected: onDesk(e.id), live: e.live }}
+                title={onDesk(e.id) ? "Clique para tirar da mesa" : "Clique para colocar na mesa"}
                 onClick={() => {
+                  // Clique coloca; clicar de novo na mesma partida tira da mesa (ordens abertas não são canceladas).
+                  if (onDesk(e.id)) return closePanel(e.id);
                   const m = defaultMarket(e);
                   if (m) openPanel(e.id, m.id);
                 }}
