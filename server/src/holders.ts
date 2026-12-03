@@ -168,9 +168,14 @@ setInterval(() => {
   const now = Date.now();
   for (const [k, v] of buyCache) if (!v.p && now - v.at > 10 * LASTBUY_TTL) buyCache.delete(k);
   for (const [k, v] of pnlCache) if (!v.p && now > v.until + PNL_TTL) pnlCache.delete(k);
+  for (const [k, v] of totalCache) if (now - v.at > 10 * TOTAL_TTL) totalCache.delete(k);
 }, 60_000).unref?.();
 
 // ---------- carga principal ----------
+
+const TOTAL_TTL = 30_000;
+type TotalCacheEntry = { at: number; byAsset: Record<string, Pick<HolderGroup, "total" | "totalPartial" | "totalCount">> };
+const totalCache = new Map<string, TotalCacheEntry>();
 
 type Acc = { sum: number; known: number; missing: number; count: number };
 
@@ -237,8 +242,14 @@ async function load(conditionId: string, limit: number): Promise<HoldersResult> 
     };
   }
 
-  // Total geral: páginas seguintes, isolado do Top N.
+  // Total geral: páginas seguintes, isolado do Top N. Muda devagar: reaproveita por TOTAL_TTL
+  // (o Top 6 continua atualizando a cada poucos segundos sem repaginar centenas de holders).
   const totalJob = (async () => {
+    const hit = totalCache.get(conditionId);
+    if (hit && Date.now() - hit.at < TOTAL_TTL) {
+      for (const [assetId, g] of Object.entries(out)) Object.assign(g, hit.byAsset[assetId] ?? {});
+      return;
+    }
     try {
       let cursor = first.nextCursor;
       let pages = 1;
@@ -256,6 +267,9 @@ async function load(conditionId: string, limit: number): Promise<HoldersResult> 
         g.total = a.known ? a.sum : a.count ? null : 0;
         g.totalPartial = capped || a.missing > 0;
       }
+      const byAsset: TotalCacheEntry["byAsset"] = {};
+      for (const [assetId, g] of Object.entries(out)) byAsset[assetId] = { total: g.total, totalPartial: g.totalPartial, totalCount: g.totalCount };
+      totalCache.set(conditionId, { at: Date.now(), byAsset });
     } catch (e) {
       log.warn(`holders: total geral falhou ${conditionId.slice(0, 10)}: ${(e as Error)?.message ?? e}`);
       for (const g of Object.values(out)) {

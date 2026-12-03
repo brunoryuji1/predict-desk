@@ -34,7 +34,9 @@ const timedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
   const res = await fetch(input, { ...init, keepalive: true });
   const t: Timing = { method, host: url.host, path: url.pathname, status: res.status, ms: +(performance.now() - t0).toFixed(1) };
   currentScope?.push(t);
-  if (t.ms > 800) log.warn(`HTTP lento ${method} ${url.host}${url.pathname} ${t.ms}ms`);
+  // Ordens vão ao clob (POST); a data-api só alimenta painéis em segundo plano (posições, holders, entradas).
+  const bg = url.host.startsWith("data-api.") || (method === "GET" && url.pathname.startsWith("/data/"));
+  if (t.ms > (bg ? 1_500 : 800)) log.warn(`HTTP lento ${method} ${url.host}${url.pathname} ${t.ms}ms${bg ? " (segundo plano, não afeta ordens)" : ""}`);
   return res;
 };
 
