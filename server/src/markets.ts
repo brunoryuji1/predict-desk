@@ -170,27 +170,47 @@ function normalizeEvent(e: any, sport: SportInfo): DeskEvent {
   };
 }
 
+// A Gamma devolve no máximo 100 eventos por página (mesmo pedindo mais) e mistura muitas partidas já
+// encerradas (ended=true, closed=false). Sem paginar, partidas novas ficavam fora: no CS2 faltavam 60 de 78.
+const PAGE = 100;
+const MAX_PAGES = 30;
+async function fetchAllPages(base: string): Promise<any[]> {
+  const out: any[] = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const r = await getJson(`${base}&limit=${PAGE}&offset=${page * PAGE}`);
+    if (!Array.isArray(r)) throw new Error(`resposta inesperada ${base}`);
+    out.push(...r);
+    if (r.length < PAGE) return out;
+  }
+  log.warn(`Gamma: limite de ${MAX_PAGES} páginas atingido em ${base}`);
+  return out;
+}
+
+/** Lança erro se alguma página falhar: quem chama mantém a lista anterior em vez de "sumir" partidas. */
 async function fetchSportEvents(s: SportInfo): Promise<DeskEvent[]> {
-  const urls = ["v1", "v2"].map(
-    (v) => `${GAMMA}/events?tag_id=${s.tagId}&closed=false&active=true&limit=200&version=${v}`,
-  );
-  const results = await Promise.allSettled(urls.map(getJson));
-  const out: DeskEvent[] = [];
-  for (const r of results) {
-    if (r.status !== "fulfilled" || !Array.isArray(r.value)) continue;
-    for (const e of r.value) {
+  const bases = ["v1", "v2"].map((v) => `${GAMMA}/events?tag_id=${s.tagId}&closed=false&active=true&version=${v}`);
+  const pages = await Promise.all(bases.map(fetchAllPages));
+  const out = new Map<string, DeskEvent>();
+  for (const list of pages) {
+    for (const e of list) {
       if (e.ended || e.closed) continue;
       const ev = normalizeEvent(e, s);
-      if (ev.markets.length && isMatch(ev)) out.push(ev);
+      if (ev.markets.length && isMatch(ev)) out.set(ev.id, ev);
     }
   }
-  return out;
+  return [...out.values()];
 }
 
 export async function refreshEvents(): Promise<void> {
   try {
     const sports = await loadSports();
-    const all = (await Promise.all(sports.map(fetchSportEvents))).flat();
+    // Se um esporte falhar, mantém as partidas anteriores dele (as dos outros esportes atualizam normalmente).
+    const results = await Promise.allSettled(sports.map(fetchSportEvents));
+    const all = results.flatMap((r, i) => {
+      if (r.status === "fulfilled") return r.value;
+      log.warn(`Falha ao atualizar ${sports[i].name}: ${String(r.reason)}`);
+      return [...events.values()].filter((e) => e.sport === sports[i].sport);
+    });
     const next = new Map<string, DeskEvent>();
     for (const e of all) next.set(e.id, e);
     events = next;
