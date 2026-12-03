@@ -1,8 +1,9 @@
 // Top holders por outcome + totais de custo, com cache curto para não martelar a Data API.
 //
 // Regras de confiança:
-// - Custo (USD) = shares ainda em posição × preço médio de entrada. Sem preço médio válido → null (nunca 0).
-// - Odd média = 1 / preço médio. Sem preço médio → null.
+// - Custo (USD) = quanto o holder apostou nas shares que ainda tem (entryCostUsdc da Data API; se faltar,
+//   shares × preço médio). Sem dado confiável → null (nunca 0). Odd média = shares / custo.
+// - P/L ALL = P/L de todo o histórico do perfil (gráfico "Profit/Loss · ALL" da Polymarket), não o desta partida.
 // - "Top N" e "Total geral" somam só custos conhecidos; se algum faltar (ou a lista foi truncada) → *Partial = true.
 // - O "Total geral" e a "última compra" rodam isolados: falha neles não derruba o Top N.
 import { publicClient } from "./poly";
@@ -23,7 +24,7 @@ export type DeskHolder = {
   odd: number | null;
   /** Valor atual em USD (informativo). */
   value: number | null;
-  /** P/L total (realizado + não realizado) ou null. */
+  /** P/L de todo o histórico do perfil (trade_pnl de /v2/user-stats) ou null se indisponível. */
   pnl: number | null;
   /** Última compra deste outcome neste mercado, ou null se desconhecida. */
   lastBuy: LastBuy | null;
@@ -57,6 +58,7 @@ type RawHolder = {
   pseudonym?: string | null;
   amount: unknown;
   avgPrice?: unknown;
+  entryCostUsdc?: unknown;
   currentValue?: unknown;
   totalPnl?: unknown;
 };
@@ -69,9 +71,50 @@ const num = (v: unknown): number | null => {
 
 function costOf(h: RawHolder): { amount: number; avgPrice: number | null; cost: number | null } {
   const amount = num(h.amount) ?? 0;
+  if (!(amount > 0)) return { amount, avgPrice: null, cost: null };
+  // Valor apostado: entryCostUsdc (sem taxas). Positivo e no máximo $1 por share; senão é sentinela de dado ausente.
+  const entry = num(h.entryCostUsdc);
   const avg = num(h.avgPrice);
-  const avgPrice = avg != null && avg > 0 ? avg : null;
-  return { amount, avgPrice, cost: avgPrice != null && amount > 0 ? amount * avgPrice : null };
+  const cost =
+    entry != null && entry > 0 && entry <= amount + 1e-4 ? entry : avg != null && avg > 0 && avg < 1 ? amount * avg : null;
+  return { amount, avgPrice: cost != null ? cost / amount : null, cost };
+}
+
+// ---------- P/L ALL do perfil (cache por wallet, compartilhado entre mercados) ----------
+
+const PNL_TTL = 5 * 60_000;
+const PNL_RETRY = 30_000;
+const PNL_WAIT = 1_500;
+const pnlCache = new Map<string, { until: number; value: number | null; p?: Promise<number | null> }>();
+
+async function fetchPnlAll(wallet: string): Promise<number | null> {
+  const r = await fetch(`https://data-api.polymarket.com/v2/user-stats?user=${wallet}`, {
+    headers: { accept: "application/json" },
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!r.ok) throw new Error(`user-stats ${r.status}`);
+  const d = (await r.json())?.data;
+  if (String(d?.proxy_wallet ?? "").toLowerCase() !== wallet.toLowerCase()) return null;
+  // trade_pnl é o total do gráfico Profit/Loss (ALL) do perfil.
+  return num(d?.all_time_pnl?.trade_pnl);
+}
+
+function pnlAllFor(wallet: string): Promise<number | null> {
+  const key = wallet.toLowerCase();
+  const hit = pnlCache.get(key);
+  if (hit && Date.now() < hit.until) return Promise.resolve(hit.value);
+  if (hit?.p) return hit.p;
+  const p = fetchPnlAll(key)
+    .catch((e) => {
+      log.warn(`holders: P/L ALL falhou ${key.slice(0, 10)}: ${(e as Error)?.message ?? e}`);
+      return hit?.value ?? null; // mantém o último valor bom
+    })
+    .then((value) => {
+      pnlCache.set(key, { until: Date.now() + (value == null ? PNL_RETRY : PNL_TTL), value });
+      return value;
+    });
+  pnlCache.set(key, { until: 0, value: hit?.value ?? null, p });
+  return p;
 }
 
 // ---------- última compra (cache por wallet+conditionId) ----------
@@ -124,6 +167,7 @@ const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T) =>
 setInterval(() => {
   const now = Date.now();
   for (const [k, v] of buyCache) if (!v.p && now - v.at > 10 * LASTBUY_TTL) buyCache.delete(k);
+  for (const [k, v] of pnlCache) if (!v.p && now > v.until + PNL_TTL) pnlCache.delete(k);
 }, 60_000).unref?.();
 
 // ---------- carga principal ----------
@@ -167,9 +211,14 @@ async function load(conditionId: string, limit: number): Promise<HoldersResult> 
         cost,
         odd: avgPrice != null ? 1 / avgPrice : null,
         value: num(h.currentValue),
-        pnl: num(h.totalPnl),
+        pnl: pnlCache.get(wallet.toLowerCase())?.value ?? null,
         lastBuy: null,
       };
+      buyJobs.push(
+        withTimeout(pnlAllFor(wallet), PNL_WAIT, null).then((v) => {
+          if (v != null) row.pnl = v;
+        }),
+      );
       buyJobs.push(
         withTimeout(lastBuysFor(wallet, conditionId), LASTBUY_WAIT, null).then((m) => {
           row.lastBuy = m?.get(assetId) ?? null;

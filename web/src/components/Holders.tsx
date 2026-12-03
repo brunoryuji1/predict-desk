@@ -63,9 +63,9 @@ export function Holders(props: { market: DeskMarket }) {
                 <thead>
                   <tr>
                     <th>Holder</th>
-                    <th title="P/L total (realizado + não realizado), todo o histórico">P/L ALL</th>
-                    <th title="Custo em USD das shares ainda em posição (shares × preço médio)">USD</th>
-                    <th title="Odd média de entrada (1 / preço médio)">Média</th>
+                    <th title="P/L de todo o histórico do perfil na Polymarket (gráfico Profit/Loss · ALL)">P/L ALL</th>
+                    <th title="Quanto o holder apostou neste lado (custo das shares que ainda tem)">USD</th>
+                    <th title="Odd média das compras (shares ÷ valor apostado)">Média</th>
                     <th title="Última compra deste time neste mercado (hora de Lisboa)">Últ. compra</th>
                   </tr>
                 </thead>
@@ -82,8 +82,13 @@ export function Holders(props: { market: DeskMarket }) {
                                   {x().name}
                                 </a>
                               </td>
-                              <td class={x().pnl == null ? "muted" : x().pnl! >= 0 ? "pos" : "neg"}>{signed(x().pnl)}</td>
-                              <td title={x().cost == null ? "Sem preço médio confiável" : `${fUsd(x().cost!)} USD`}>
+                              <td
+                                class={x().pnl == null ? "muted" : x().pnl! >= 0 ? "pos" : "neg"}
+                                title={x().pnl == null ? "P/L do perfil indisponível" : `P/L ALL do perfil: ${x().pnl! < 0 ? "−" : ""}$${fUsd(Math.abs(x().pnl!))}`}
+                              >
+                                {signed(x().pnl)}
+                              </td>
+                              <td title={x().cost == null ? "Sem custo confiável" : `Apostou $${fUsd(x().cost!)}`}>
                                 {x().cost == null ? "—" : fK(x().cost!)}
                               </td>
                               <td>{fOdd(x().avgPrice)}</td>
