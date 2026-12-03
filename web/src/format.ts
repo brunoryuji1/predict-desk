@@ -22,9 +22,11 @@ const k1 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1, useGroupin
 export function fK(v: number) {
   const a = Math.abs(v);
   // Arredonda antes de escolher a unidade: 999.960 vira 1M, não "1000K".
-  if (a >= 999.95e6) return `${k1.format(v / 1e9)}B`;
-  if (a >= 999_950) return `${k1.format(v / 1e6)}M`;
-  if (a >= 999.5) return `${k1.format(v / 1e3)}K`;
+  // Com 3 dígitos inteiros, sem decimal (170K, não 170.1K): cabe na coluna estreita.
+  const unit = (x: number, u: string) => `${Math.abs(x) >= 99.95 ? Math.round(x) : k1.format(x)}${u}`;
+  if (a >= 999.95e6) return unit(v / 1e9, "B");
+  if (a >= 999_500) return unit(v / 1e6, "M");
+  if (a >= 999.5) return unit(v / 1e3, "K");
   return int.format(v);
 }
 export const fOdd = (p: number | null | undefined) => (p && p > 0 ? usd.format(1 / p) : "—");
