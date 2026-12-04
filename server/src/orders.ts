@@ -8,7 +8,7 @@ import { config } from "./config";
 import { DeskError, describeError, getSecure, withTimings, type Timing } from "./poly";
 import { findMarketByAsset } from "./markets";
 import { refreshAccount } from "./account";
-import { refreshOpenOrders } from "./openOrders";
+import { addLocalOrder, refreshOpenOrders } from "./openOrders";
 import { log } from "./log";
 
 export type OrderRequest = {
@@ -208,6 +208,19 @@ async function executeLimit(r: OrderRequest, tick: number, t0: number, builder: 
     client.placeLimitOrder({ assetId: r.assetId, side: OrderSide.BUY, price, size, postOnly: true, ...builder }),
   );
   const ms = +(performance.now() - t0).toFixed(1);
+  // Ordem no book: entra na lista de ordens abertas já (o "meu $" aparece sem esperar outra ida ao CLOB).
+  if (result.ok && /^live$/i.test(String(result.status)) && result.orderId)
+    addLocalOrder({
+      id: String(result.orderId),
+      assetId: r.assetId,
+      conditionId: findMarketByAsset(r.assetId)?.conditionId ?? "",
+      side: "BUY",
+      price,
+      size,
+      matched: 0,
+      remaining: size,
+      createdAt: new Date().toISOString(),
+    });
   refreshOpenOrders();
   refreshAccount();
   if (!result.ok) {
