@@ -186,7 +186,8 @@ export function Entries(props: { event: DeskEvent }) {
   }
   // Recarrega ao montar, quando os mercados da partida mudam e a cada fill avisado pelo servidor.
   // Também ao autenticar (após reiniciar o servidor a primeira consulta pode chegar antes do login).
-  const authed = () => !!status()?.authenticated;
+  // Memo: o status chega a cada 5 s como objeto novo; sem isso, cada mesa recarregava as entradas a cada 5 s.
+  const authed = createMemo(() => !!status()?.authenticated);
   createEffect(on([cids, entriesVersion, authed], () => load()));
   const timer = setInterval(load, REFRESH_MS);
   onCleanup(() => clearInterval(timer));

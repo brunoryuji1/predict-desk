@@ -191,8 +191,9 @@ table { border-collapse: collapse; width: 100%; }
 .side-b .row:hover:not(:disabled) { outline-color: var(--b); }
 .row:disabled { cursor: default; }
 .row .bar {
-  position: absolute; inset: 0; background: var(--a-bg); transform-origin: right; will-change: transform;
-  transition: transform 120ms linear; pointer-events: none;
+  /* Sem will-change nem transition: com o book mudando dezenas de vezes por segundo, cada barra virava
+     uma camada de composição própria (100+ no modo Limit) e o Chrome gastava ~30% do tempo só em "Layerize". */
+  position: absolute; inset: 0; background: var(--a-bg); transform-origin: right; pointer-events: none;
 }
 .side-b .row .bar { background: var(--b-bg); }
 .row > span:not(.bar) { position: relative; }
