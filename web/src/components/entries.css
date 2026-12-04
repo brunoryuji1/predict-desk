@@ -18,7 +18,7 @@
 .ent-table th:nth-child(3) { width: 58px; }
 .ent-table th:nth-child(4) { width: 62px; }
 .ent-table th:nth-child(5) { width: 66px; }
-.ent-table th:last-child { width: 78px; }
+.ent-table th:last-child { width: 96px; }
 
 .ent-side { max-width: 0; line-height: 1.25; }
 .ent-mkt { color: var(--text); font-size: 11px; }

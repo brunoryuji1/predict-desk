@@ -44,6 +44,8 @@ function book(id: string) {
 }
 const html = () => readFileSync(resolve(dist, "index.html"), "utf8").replace("</head>", `<meta name="desk-token" content="demo"></head>`);
 const subs = new Set<any>();
+const apps = new Set<any>();
+let demoBalance = 29.05, demoOrder = 0;
 Bun.serve<{ kind: string; ids: Set<string> }>({
   port: 8787, hostname: "127.0.0.1",
   fetch(req, srv) {
@@ -56,14 +58,24 @@ Bun.serve<{ kind: string; ids: Set<string> }>({
         [u.searchParams.get("conditionId") === "0xc1" ? "222" : "444"]: [1, 2, 3].map((i) => ({ wallet: "0x" + i, name: `0xF2${i}A19b`, amount: 15000 / i, avgPrice: 0.2, value: 3000 / i, pnl: 400000 / i })),
       });
     if (u.pathname === "/api/entries") return Response.json(demoEntries);
-    if (u.pathname === "/api/balance") return Response.json({ shares: 29.05 });
+    if (u.pathname === "/api/balance") return Response.json({ shares: +demoBalance.toFixed(6) });
     if (u.pathname === "/api/order") {
       // Venda demo: o book absorve no máximo 5 shares por vez (mostra o progresso vendido / falta).
+      // Cada ordem gera eventos do canal "user" (casada → minerada → confirmada) e a carteira muda ~1,5 s depois.
       return req.json().then(async (o: any) => {
-        await Bun.sleep(700);
-        if (o.side !== "SELL") return Response.json({ clientId: "x", ok: true, status: "matched", filledShares: 11.9, spent: 10, avgPrice: 0.84, ms: 142, timings: [] });
-        const f = Math.min(5, o.shares);
-        return Response.json({ clientId: "x", ok: true, status: "matched", filledShares: f, spent: f * 0.83, avgPrice: 0.83, ms: 700, timings: [] });
+        await Bun.sleep(300);
+        const orderId = `0xdemo${++demoOrder}`;
+        const f = o.side === "SELL" ? Math.min(5, o.shares) : 11.9;
+        const userEvt = (status: string) => {
+          const msg = JSON.stringify({ type: "user", data: { topic: "user", type: "trade", payload: { takerOrderId: orderId, status, size: String(f) } } });
+          for (const ws of apps) ws.send(msg);
+        };
+        setTimeout(() => userEvt("MATCHED"), 50);
+        setTimeout(() => userEvt("MINED"), 1200);
+        setTimeout(() => (demoBalance += o.side === "SELL" ? -f : f), 1500);
+        setTimeout(() => userEvt("CONFIRMED"), 2600);
+        if (o.side !== "SELL") return Response.json({ clientId: "x", orderId, ok: true, status: "matched", filledShares: f, spent: 10, avgPrice: 0.84, ms: 142, timings: [] });
+        return Response.json({ clientId: "x", orderId, ok: true, status: "matched", filledShares: f, spent: f * 0.83, avgPrice: 0.83, ms: 300, timings: [] });
       });
     }
     if (u.pathname.startsWith("/api")) return Response.json({ ok: true });
@@ -74,6 +86,7 @@ Bun.serve<{ kind: string; ids: Set<string> }>({
   websocket: {
     open(ws) {
       if (ws.data.kind === "app") {
+        apps.add(ws);
         ws.send(JSON.stringify({ type: "status", data: { authenticated: true, error: null, wallet: "0xdemo", tradingEnabled: true, maxOrderUsd: 500, clobRttMs: 4, userStream: true } }));
         ws.send(JSON.stringify({ type: "events", data: events }));
         ws.send(JSON.stringify({ type: "account", data: account }));
@@ -89,7 +102,7 @@ Bun.serve<{ kind: string; ids: Set<string> }>({
       }
       if (m.operation !== "unsubscribe") ws.send(JSON.stringify((m.assets_ids ?? []).map(book)));
     },
-    close(ws) { subs.delete(ws); },
+    close(ws) { subs.delete(ws); apps.delete(ws); },
   },
 });
 // Mudanças de preço contínuas (~20/s) para observar a renderização.

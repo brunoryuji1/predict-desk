@@ -137,21 +137,33 @@ function buttonText(p: CashoutProgress | undefined, busy: boolean) {
   if (p?.phase === "checking") return "Conferindo…";
   if (p?.phase === "confirm") return "Confirme…";
   if (p?.phase === "selling") return "Vendendo…";
+  if (p?.phase === "settling") return "Confirmando…";
   return busy ? "Aguarde…" : "Cashout";
 }
 
-/** Ao lado do botão: quanto já foi vendido, quanto falta e quanto entrou. */
+/**
+ * Ao lado do botão: vendido / total, quanto falta, saldo real na carteira e status na rede.
+ * Passar o mouse mostra o passo a passo com o tempo de cada etapa.
+ */
 function CashoutStatus(props: { p: CashoutProgress }) {
   const pct = () => (props.p.total > 0 ? Math.min(100, (props.p.sold / props.p.total) * 100) : 0);
   const left = () => Math.max(0, props.p.total - props.p.sold);
   const tone = () => (props.p.phase === "done" ? "ok" : props.p.phase === "error" ? "bad" : props.p.phase === "partial" ? "warn" : "");
-  const moving = () => props.p.phase === "selling" || props.p.phase === "done" || props.p.phase === "partial";
+  const moving = () => props.p.phase === "selling" || props.p.phase === "settling" || props.p.phase === "done" || props.p.phase === "partial";
+  const tip = () =>
+    [`Vendido ${fUsd(props.p.sold)} de ${fUsd(props.p.total)} sh · recebido $${fUsd(props.p.usd)}`, ...(props.p.log ?? [])].join("\n");
   return (
-    <div class={`ent-prog ${tone()}`} title={`Vendido ${fUsd(props.p.sold)} de ${fUsd(props.p.total)} sh · recebido $${fUsd(props.p.usd)}`}>
+    <div class={`ent-prog ${tone()}`} title={tip()}>
       <Show when={moving()} fallback={<div>{props.p.msg ?? (props.p.phase === "checking" ? "saldo…" : props.p.phase === "confirm" ? "na janela" : "")}</div>}>
         <div class="ent-prog-bar"><i style={{ width: `${pct()}%` }} /></div>
-        <div>{fUsd(props.p.sold)}/{fUsd(props.p.total)} sh</div>
+        <div>{fUsd(props.p.sold)} de {fUsd(props.p.total)}</div>
         <div>{props.p.phase === "done" ? `✓ $${fUsd(props.p.usd)}` : `falta ${fUsd(left())}`}</div>
+        <Show when={props.p.wallet != null}>
+          <div>carteira {fUsd(props.p.wallet!)}</div>
+        </Show>
+        <Show when={props.p.chain}>
+          <div>{props.p.chain!.replace("rede: ", "")}</div>
+        </Show>
       </Show>
     </div>
   );

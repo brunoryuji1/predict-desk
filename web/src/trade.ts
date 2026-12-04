@@ -1,8 +1,9 @@
 // Ações de trade com feedback imediato (latência medida ponta a ponta).
 // Confirmações usam o modal da mesa (components/Confirm), nunca o confirm() do navegador.
-import { api, type DeskPosition } from "./api";
+import { api, openOrders as openOrdersNow, type DeskPosition } from "./api";
+import { chainStatus, chainSummary, onChainStatus, pollBalance } from "./live";
 import { bestAsk, bestBid, simulateBuy, simulateSell, subscribe, useBook } from "./marketWs";
-import { prefs, toast, uid } from "./state";
+import { liveToast, prefs, toast, uid } from "./state";
 import { fCents, fOdd, fSigned, fUsd } from "./format";
 import { ask } from "./components/Confirm";
 import { untrack } from "solid-js";
@@ -17,19 +18,43 @@ const markSold = (assetId: string) => setSoldAt((s) => ({ ...s, [assetId]: Date.
 const fPrice = (p: number | null | undefined) => (p != null && p > 0 ? `${fCents(p)} · odd ${fOdd(p)}` : "—");
 const fType = () => (prefs.orderType === "FOK" ? "FOK (tudo ou nada)" : "FAK (executa o que der)");
 
-function report(label: string, r: Awaited<ReturnType<typeof api.order>>, t0: number) {
+type Live = ReturnType<typeof liveToast>;
+
+/**
+ * Compra a mercado ao vivo: o aviso nasce em "enviando…" no clique e vai sendo atualizado
+ * (executada com preço e latência → casada → minerada → confirmada, ou falhou na rede).
+ */
+function trackBuy(label: string, r: Awaited<ReturnType<typeof api.order>>, t0: number, lt: Live) {
   const total = Math.round(performance.now() - t0);
-  if (r.ok && (r.filledShares ?? 0) > 0) {
-    toast(
-      "ok",
-      `${label}: ${fUsd(r.filledShares!)} sh @ ${r.avgPrice ? fOdd(r.avgPrice) : "—"}`,
-      `$${fUsd(r.spent ?? 0)} · ${r.status} · ${total} ms (servidor ${Math.round(r.ms)} ms)`,
-    );
-  } else if (r.ok) {
-    toast("info", `${label}: nada executado`, `${r.status} · ${total} ms`);
-  } else {
-    toast("err", `${label} falhou`, `${r.error ?? r.code} · ${total} ms`, 8000);
+  if (!r.ok) {
+    lt.update("err", `${label} falhou`, `${r.error ?? r.code} · ${total} ms`);
+    return lt.done(8000);
   }
+  const filled = r.filledShares ?? 0;
+  if (filled <= 0) {
+    lt.update("info", `${label}: nada executado`, `${r.status} · ${total} ms`);
+    return lt.done(5000);
+  }
+  const head = `${label}: ${fUsd(filled)} sh @ ${r.avgPrice ? fOdd(r.avgPrice) : "—"}`;
+  const body = () => `$${fUsd(r.spent ?? 0)} · ${total} ms (servidor ${Math.round(r.ms)} ms) · ${r.orderId ? chainSummary([r.orderId]) : r.status}`;
+  lt.update("ok", head, body());
+  if (!r.orderId) return lt.done(5000);
+  const id = r.orderId;
+  const finish = (st?: string) => {
+    off();
+    clearTimeout(cap);
+    if (st === "FAILED") lt.update("err", `${label}: falhou na rede`, `${fUsd(filled)} sh não entraram na carteira · ${body()}`);
+    else lt.update("ok", head, body());
+    lt.done(st === "FAILED" ? 12000 : 5000);
+  };
+  const off = onChainStatus((oid, st) => {
+    if (oid !== id) return;
+    if (st === "CONFIRMED" || st === "FAILED") finish(st);
+    else lt.update("ok", head, body());
+  });
+  const cap = window.setTimeout(() => finish(), 30_000);
+  const now = chainStatus(id);
+  if (now === "CONFIRMED" || now === "FAILED") finish(now);
 }
 
 /** Compra `stake` USD aceitando até `limit` (ou melhor ask + slippage). */
@@ -65,11 +90,13 @@ export async function buy(assetId: string, outcome: string, tick: number, stake:
   if (busy()[key]) return;
   mark(key, true);
   const t0 = performance.now();
+  const lt = liveToast("info", `Compra ${outcome}: enviando…`, `$${fUsd(stake)} até ${fOdd(limitPrice)}`);
   try {
     const r = await api.order({ clientId: uid(), assetId, side: "BUY", amount: stake, limitPrice, orderType: prefs.orderType });
-    report(`Compra ${outcome}`, r, t0);
+    trackBuy(`Compra ${outcome}`, r, t0, lt);
   } catch (e) {
-    toast("err", "Compra falhou", String((e as Error).message));
+    lt.update("err", "Compra falhou", String((e as Error).message));
+    lt.done(8000);
   } finally {
     mark(key, false);
   }
@@ -99,21 +126,46 @@ export async function placeLimit(assetId: string, outcome: string, price: number
   if (busy()[key]) return;
   mark(key, true);
   const t0 = performance.now();
+  const lt = liveToast("info", `Limite ${outcome}: enviando…`, `$${fUsd(stake)} a ${fOdd(price)}`);
   try {
     const r = await api.order({ clientId: uid(), assetId, side: "BUY", amount: stake, limitPrice: price, orderType: "LIMIT" });
     const total = Math.round(performance.now() - t0);
     if (r.ok) {
-      toast(
+      lt.update(
         "ok",
         `Limite ${outcome}: ${fUsd(r.limitShares ?? 0)} sh @ ${fOdd(r.limitPrice ?? price)}`,
-        `${r.status} · ${total} ms (servidor ${Math.round(r.ms)} ms)`,
+        `${/^live$/i.test(r.status ?? "") ? "no book" : r.status} · ${total} ms (servidor ${Math.round(r.ms)} ms)`,
       );
-    } else toast("err", `Limite ${outcome} falhou`, `${r.error ?? r.code} · ${total} ms`, 8000);
+      lt.done(5000);
+      if (r.orderId) watchLimitFills(outcome, r.orderId, r.limitShares ?? 0);
+    } else {
+      lt.update("err", `Limite ${outcome} falhou`, `${r.error ?? r.code} · ${total} ms`);
+      lt.done(8000);
+    }
   } catch (e) {
-    toast("err", "Limite falhou", String((e as Error).message));
+    lt.update("err", "Limite falhou", String((e as Error).message));
+    lt.done(8000);
   } finally {
     mark(key, false);
   }
+}
+
+/**
+ * Ordem limite no book: cada execução (por outro trader) chega pelo canal "user" e vira um aviso na hora,
+ * com o status na rede. A linha da ordem em "Ordens abertas" mostra o % executado.
+ */
+function watchLimitFills(outcome: string, orderId: string, size: number) {
+  let lt: Live | null = null;
+  const off = onChainStatus((oid, st) => {
+    if (oid !== orderId) return;
+    const o = openOrdersNow().find((x) => x.id === orderId);
+    const head = `Limite ${outcome}: execução recebida`;
+    const body = `${o ? `${fUsd(o.matched)} de ${fUsd(o.size)} sh executadas` : `ordem de ${fUsd(size)} sh`} · ${chainSummary([orderId])}`;
+    if (!lt) lt = liveToast(st === "FAILED" ? "err" : "ok", head, body);
+    else lt.update(st === "FAILED" ? "err" : "ok", head, body);
+    lt.done(st === "CONFIRMED" || st === "FAILED" ? 6000 : 30_000);
+  });
+  window.setTimeout(off, 6 * 60 * 60_000); // ordens limite podem ficar horas no book
 }
 
 /** Cancela uma ordem ou todas as ordens abertas de um asset. */
@@ -187,8 +239,17 @@ export function quoteSale(assetId: string, shares: number, tick = 0.01, track = 
 }
 
 // ---------- progresso do cashout (mostrado ao lado do botão) ----------
-export type CashoutPhase = "checking" | "confirm" | "selling" | "done" | "partial" | "error";
-export type CashoutProgress = { phase: CashoutPhase; total: number; sold: number; usd: number; msg?: string };
+export type CashoutPhase = "checking" | "confirm" | "selling" | "settling" | "done" | "partial" | "error";
+export type CashoutProgress = {
+  phase: CashoutPhase;
+  total: number;
+  sold: number;
+  usd: number;
+  msg?: string;
+  wallet?: number; // saldo real do token na CLOB, consultado ao vivo durante o cashout
+  chain?: string; // status na rede das ordens de venda (casada → minerada → confirmada)
+  log?: string[]; // passo a passo com horário (tooltip)
+};
 /** chave do botão (sellEntry:<id> / sell:<asset>) → progresso. */
 export const [cashouts, setCashouts] = createSignal<Record<string, CashoutProgress>>({});
 const clearTimers = new Map<string, number>();
@@ -206,7 +267,7 @@ function progress(key: string, p: CashoutProgress | null, clearAfterMs = 0) {
 const sellingAsset = (assetId: string) => !!busy()[`asset:${assetId}`];
 export const cashoutLocked = (key: string, assetId: string) => {
   const p = cashouts()[key];
-  return sellingAsset(assetId) || (!!p && (p.phase === "checking" || p.phase === "confirm" || p.phase === "selling"));
+  return sellingAsset(assetId) || (!!p && (p.phase === "checking" || p.phase === "confirm" || p.phase === "selling" || p.phase === "settling"));
 };
 
 // ---------- vendas com dono (cashout de uma linha) ----------
@@ -230,7 +291,7 @@ function addClaim(entryId: string, shares: number) {
 const withTimeout = <T,>(p: Promise<T>, ms: number) =>
   Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error("tempo esgotado")), ms))]);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const MAX_ROUNDS = 4; // FAK que executou só parte: tenta o resto mais algumas vezes, nunca abaixo do preço confirmado
+const MAX_ROUNDS = 8; // FAK que executou só parte: tenta o resto mais algumas vezes, nunca abaixo do preço confirmado
 
 /**
  * Cashout com cotação ao vivo no modal: vende `shares` a mercado com preço mínimo (pior nível − slippage).
@@ -329,51 +390,140 @@ async function sellWithQuote(o: {
 
     const limitPrice = q.limitPrice;
     const t0 = performance.now();
+    const T = () => `${((performance.now() - t0) / 1000).toFixed(1)}s`;
+
+    // ---- acompanhamento ao vivo ----
+    // 1) status de cada ordem na rede, pelo canal "user" da Polymarket (casada → minerada → confirmada / falhou);
+    // 2) saldo real do token na CLOB a cada 500 ms (uma consulta por vez), até a venda aparecer na carteira.
+    const steps: string[] = [`${T()} preço mínimo ${fCents(limitPrice)}`];
+    const mine = new Map<string, number>(); // orderId → shares vendidas nela
+    let wallet: number | undefined = real;
+    let phase: CashoutPhase = "selling";
+    const chainText = () => chainSummary([...mine.keys()]);
+    const push = () => progress(o.key, { phase, total: o.shares, sold, usd, wallet, chain: chainText(), log: steps.slice(-12) });
+    const offChain = onChainStatus((id, st) => {
+      if (!mine.has(id)) return;
+      steps.push(`${T()} ordem …${id.slice(-6)}: ${st}`);
+      push();
+    });
+    const stopPoll = pollBalance(o.assetId, (w) => {
+      if (wallet != null && Math.abs(w - wallet) < 1e-6) return;
+      steps.push(`${T()} carteira ${fUsd(w)} sh`);
+      wallet = w;
+      push();
+    });
+
     let lastErr: string | undefined;
+    let stoppedBy: string | undefined = "limite de tentativas";
     let last: Awaited<ReturnType<typeof api.order>> | undefined;
-    for (let round = 0; round < (prefs.orderType === "FOK" ? 1 : MAX_ROUNDS); round++) {
-      const left = Math.floor((o.shares - sold) * 100 + 1e-9) / 100;
-      if (left < 0.01) break;
-      if (round > 0) {
-        // Só tenta de novo se ainda houver comprador no preço mínimo confirmado.
-        await sleep(350);
-        const bid = bestBid(untrack(() => useBook(o.assetId)));
-        if (bid == null || bid < limitPrice) break;
+    try {
+      for (let round = 0; round < (prefs.orderType === "FOK" ? 1 : MAX_ROUNDS); round++) {
+        const left = Math.floor((o.shares - sold) * 100 + 1e-9) / 100;
+        if (left < 0.01) break;
+        if (round > 0) {
+          // Só tenta de novo se ainda houver comprador no preço mínimo confirmado.
+          await sleep(350);
+          const bid = bestBid(untrack(() => useBook(o.assetId)));
+          if (bid == null || bid < limitPrice) {
+            steps.push(`${T()} sem comprador ≥ ${fCents(limitPrice)}: para`);
+            stoppedBy = "sem comprador no preço mínimo";
+            break;
+          }
+        }
+        steps.push(`${T()} enviando venda de ${fUsd(left)} sh`);
+        push();
+        const r = await api.order({ clientId: uid(), assetId: o.assetId, side: "SELL", shares: left, limitPrice, orderType: prefs.orderType });
+        last = r;
+        if (!r.ok) {
+          lastErr = r.error ?? r.code;
+          steps.push(`${T()} recusada: ${lastErr}`);
+          break;
+        }
+        const f = r.filledShares ?? 0;
+        steps.push(`${T()} executou ${fUsd(f)} sh por $${fUsd(r.spent ?? 0)} (${r.status ?? ""}, servidor ${Math.round(r.ms)} ms)`);
+        if (f <= 0) {
+          stoppedBy = "sem comprador no preço mínimo";
+          break;
+        }
+        sold += f;
+        usd += r.spent ?? 0;
+        if (r.orderId) mine.set(r.orderId, f);
+        if (o.entryId) addClaim(o.entryId, f);
+        push();
       }
-      progress(o.key, { phase: "selling", total: o.shares, sold, usd });
-      const r = await api.order({ clientId: uid(), assetId: o.assetId, side: "SELL", shares: left, limitPrice, orderType: prefs.orderType });
-      last = r;
-      if (!r.ok) {
-        lastErr = r.error ?? r.code;
-        break;
+
+      // ---- liquidação: espera a rede confirmar e a carteira refletir (até 25 s), mostrando cada passo ----
+      if (sold > 0) {
+        phase = "settling";
+        push();
+        const expect = real - sold;
+        const until = performance.now() + 25_000;
+        for (;;) {
+          const st = [...mine.keys()].map((id) => chainStatus(id));
+          const failed = st.some((x) => x === "FAILED");
+          const settled = st.every((x) => x === "CONFIRMED" || x === "MINED");
+          const inWallet = wallet != null && wallet <= expect + 0.01;
+          if (failed || (inWallet && settled) || performance.now() > until) break;
+          // Sem eventos do canal "user", a carteira já basta.
+          if (inWallet && performance.now() - t0 > 6_000) break;
+          await sleep(250);
+        }
+        for (const [id, f] of mine) {
+          if (chainStatus(id) !== "FAILED") continue;
+          // Falhou na rede: as shares voltam para a carteira e para a linha.
+          sold -= f;
+          usd = Math.max(0, usd - f * limitPrice);
+          if (o.entryId) addClaim(o.entryId, -f);
+          steps.push(`${T()} ordem …${id.slice(-6)} FALHOU na rede: ${fUsd(f)} sh voltam`);
+          lastErr = "Venda falhou na rede (as shares continuam na carteira)";
+        }
       }
-      const f = r.filledShares ?? 0;
-      if (f <= 0) break;
-      sold += f;
-      usd += r.spent ?? 0;
-      if (o.entryId) addClaim(o.entryId, f);
-      progress(o.key, { phase: "selling", total: o.shares, sold, usd });
+    } finally {
+      stopPoll();
+      offChain();
     }
 
     const total = Math.round(performance.now() - t0);
     const left = Math.max(0, o.shares - sold);
+    steps.push(`${T()} fim: vendido ${fUsd(sold)} de ${fUsd(o.shares)} sh`);
+    const fin = (ph: CashoutPhase, msg?: string, ms = 0) => {
+      phase = ph;
+      progress(o.key, { phase, total: o.shares, sold, usd, wallet, chain: chainText(), log: steps.slice(-12), msg }, ms);
+    };
     if (sold > 0) {
-      const avg = sold > 0 ? usd / sold : 0;
-      toast(
-        left < 0.01 ? "ok" : "info",
-        left < 0.01 ? `Cashout ${o.outcome}: ${fUsd(sold)} sh @ ${fOdd(avg)}` : `Cashout ${o.outcome}: vendeu ${fUsd(sold)} de ${fUsd(o.shares)} sh`,
-        `$${fUsd(usd)} recebidos${left >= 0.01 ? ` · faltam ${fUsd(left)} sh (sem comprador no preço mínimo)` : ""} · ${total} ms`,
-        left < 0.01 ? 5000 : 9000,
-      );
-      progress(o.key, { phase: left < 0.01 ? "done" : "partial", total: o.shares, sold, usd }, left < 0.01 ? 6_000 : 20_000);
+      const avg = usd / sold;
+      const kind = left < 0.01 ? "ok" : "info";
+      const head = left < 0.01 ? `Cashout ${o.outcome}: ${fUsd(sold)} sh @ ${fOdd(avg)}` : `Cashout ${o.outcome}: vendeu ${fUsd(sold)} de ${fUsd(o.shares)} sh`;
+      const body = () =>
+        `$${fUsd(usd)} recebidos${left >= 0.01 ? ` · faltam ${fUsd(left)} sh${lastErr ? ` (${lastErr})` : stoppedBy ? ` (${stoppedBy})` : ""}` : ""}${chainText() ? ` · ${chainText()}` : ""} · ${total} ms`;
+      // O aviso continua acompanhando a rede até "confirmada" (ou falha), mesmo depois que a linha sai da mesa.
+      const lt = liveToast(kind, head, body());
+      const ids = [...mine.keys()];
+      const settled = () => ids.every((id) => chainStatus(id) === "CONFIRMED" || chainStatus(id) === "FAILED");
+      if (settled()) lt.done(left < 0.01 ? 6000 : 10000);
+      else {
+        const offLate = onChainStatus((id) => {
+          if (!mine.has(id)) return;
+          const failed = chainStatus(id) === "FAILED";
+          if (failed) toast("err", `Cashout ${o.outcome}: ordem falhou na rede`, "As shares dessa ordem continuam na carteira. Confira a posição.", 15000);
+          lt.update(failed ? "err" : kind, head, body());
+          if (cashouts()[o.key]) progress(o.key, { ...cashouts()[o.key], chain: chainText() }, 8_000);
+          if (settled()) {
+            offLate();
+            lt.done(6000);
+          }
+        });
+        window.setTimeout(() => (offLate(), lt.done(4000)), 60_000);
+      }
+      fin(left < 0.01 ? "done" : "partial", undefined, left < 0.01 ? 8_000 : 30_000);
       // Vendeu tudo o que havia: tira as entradas desse lado da mesa sem esperar a lista de posições.
       if (o.shares >= real - 0.01 && left < 0.01) markSold(o.assetId);
     } else if (lastErr) {
-      toast("err", `Cashout ${o.outcome} falhou`, `${lastErr} · ${total} ms`, 9000);
-      progress(o.key, { phase: "error", total: o.shares, sold: 0, usd: 0, msg: "Falhou" }, 10_000);
+      toast("err", `Cashout ${o.outcome} falhou`, `${lastErr} · ${total} ms`, 10000);
+      fin("error", "Falhou", 15_000);
     } else {
       toast("info", `Cashout ${o.outcome}: nada executado`, `${last?.status ?? ""} Sem comprador no preço mínimo · ${total} ms`, 8000);
-      progress(o.key, { phase: "error", total: o.shares, sold: 0, usd: 0, msg: "Nada vendido" }, 10_000);
+      fin("error", "Nada vendido", 12_000);
     }
   } catch (err) {
     toast("err", "Cashout falhou", String((err as Error).message), 9000);
