@@ -184,6 +184,9 @@ export type DeskEntry = {
   feeBps?: number;
   txHash: string;
   source: "activity" | "clob";
+  orderId?: string; // ordem da CLOB que gerou o fill
+  lastTime?: number; // linha agrupada (vários fills da mesma ordem): horário do último fill
+  fills?: number; // quantos fills a linha junta
 };
 /** Incrementa quando o servidor avisa de um fill novo ("entries-changed"): quem mostra entradas recarrega. */
 export const [entriesVersion, setEntriesVersion] = createSignal(0);

@@ -5,7 +5,7 @@ import { openEntries } from "../openEntries";
 import { Icon } from "./Icon";
 import { bestBid, simulateSell, useBook } from "../marketWs";
 import { fOdd, fSigned, fUsd } from "../format";
-import { busy, cashout } from "../trade";
+import { cashout, cashoutLocked, cashouts } from "../trade";
 
 /**
  * Taxa de taker ainda "dentro" de cada posição (assetId → USD), pela mesma regra das entradas:
@@ -89,7 +89,8 @@ function Row(props: { p: DeskPosition; tick: number; live: boolean; fee: number;
   const fee = () => (props.fee > 0.005 ? props.fee : 0);
   const stake = () => props.p.cost - fee();
   const net = () => stake() - fee();
-  const isBusy = () => !!busy()[`sell:${props.p.assetId}`];
+  const isBusy = () => cashoutLocked(`sell:${props.p.assetId}`, props.p.assetId);
+  const prog = () => cashouts()[`sell:${props.p.assetId}`];
   return (
     <tr>
       <Show when={!props.live}>
@@ -118,7 +119,7 @@ function Row(props: { p: DeskPosition; tick: number; live: boolean; fee: number;
       </td>
       <td>
         <button class="btn" disabled={isBusy() || props.p.redeemable} onClick={() => cashout(props.p, props.tick)}>
-          {props.p.redeemable ? "Resgatar" : isBusy() ? "…" : "Cashout"}
+          {props.p.redeemable ? "Resgatar" : prog()?.phase === "selling" ? `${fUsd(prog()!.sold)}/${fUsd(prog()!.total)}` : isBusy() ? "…" : "Cashout"}
         </button>
       </td>
     </tr>

@@ -22,6 +22,8 @@ export type DeskEntry = {
   feeBps?: number; // taxa (bps) quando o CLOB informa
   txHash: string;
   source: "activity" | "clob";
+  /** Ordem da CLOB que gerou este fill: fills parciais da mesma ordem limite viram uma linha só na mesa. */
+  orderId?: string;
 };
 
 const num = (v: unknown) => (v == null || v === "" ? 0 : Number(v));
@@ -96,12 +98,18 @@ async function fromActivityChunk(conditionIds: string[]): Promise<DeskEntry[]> {
 /** Fills recentes do CLOB (imediatos). Resolve a "perna" da conta: taker = ordem principal; maker = makerOrders da conta. */
 export async function fromClobRecent(conditionIds: Set<string>, windowS = RECENT_WINDOW_S): Promise<DeskEntry[]> {
   const c = getSecure();
+  const after = Math.floor(Date.now() / 1000) - windowS;
+  const page = await c.listAccountTrades({ after: String(after) }).firstPage();
+  return clobFills(page.items as any[], conditionIds);
+}
+
+/** Converte trades da CLOB nos fills da própria conta (perna taker ou makers da conta). */
+function clobFills(items: any[], conditionIds: Set<string>): DeskEntry[] {
+  const c = getSecure();
   const myKey = (c as any).credentials?.key as string | undefined;
   const myWallet = String(c.account.wallet).toLowerCase();
-  const after = Math.floor(Date.now() / 1000) - windowS;
   const out: DeskEntry[] = [];
-  const page = await c.listAccountTrades({ after: String(after) }).firstPage();
-  for (const t of page.items as any[]) {
+  for (const t of items) {
     const cid = String(t.conditionId ?? t.market);
     if (!conditionIds.has(cid)) continue;
     const tx = String(t.transactionHash ?? t.id);
@@ -134,6 +142,7 @@ export async function fromClobRecent(conditionIds: Set<string>, windowS = RECENT
         feeBps: t.feeRateBps != null ? num(t.feeRateBps) : undefined,
         txHash: tx,
         source: "clob",
+        orderId: t.takerOrderId ? String(t.takerOrderId) : undefined,
       });
     } else {
       for (const m of t.makerOrders ?? []) {
@@ -156,6 +165,7 @@ export async function fromClobRecent(conditionIds: Set<string>, windowS = RECENT
           feeBps: m.feeRateBps != null ? num(m.feeRateBps) : undefined,
           txHash: tx,
           source: "clob",
+          orderId: m.orderId ? String(m.orderId) : undefined,
         });
       }
     }
@@ -163,9 +173,58 @@ export async function fromClobRecent(conditionIds: Set<string>, windowS = RECENT
   return out;
 }
 
+// ---------- ordem de cada fill (histórico da CLOB por mercado) ----------
+// O histórico do data-api não diz de qual ordem veio cada fill. A CLOB diz (takerOrderId / makerOrders[].orderId).
+// Fills antigos não mudam: o mapa por mercado é guardado e só refeito de tempos em tempos.
+const ORDER_MAP_MS = 5 * 60_000;
+const orderMaps = new Map<string, { at: number; map: Map<string, string[]>; inflight?: Promise<void> }>();
+async function orderMapFor(cid: string): Promise<Map<string, string[]>> {
+  let it = orderMaps.get(cid);
+  if (it && (it.inflight || Date.now() - it.at < ORDER_MAP_MS)) {
+    if (it.inflight && !it.map.size) await it.inflight;
+    return it.map;
+  }
+  const item = it ?? { at: 0, map: new Map<string, string[]>() };
+  orderMaps.set(cid, item);
+  item.inflight = (async () => {
+    const items: any[] = [];
+    let pages = 0;
+    for await (const page of getSecure().listAccountTrades({ market: cid })) {
+      items.push(...(page.items as any[]));
+      if (++pages >= MAX_PAGES) break;
+    }
+    item.map = orderIndex(clobFills(items, new Set([cid])));
+    item.at = Date.now();
+  })()
+    .catch((e) => log.warn(`ordens dos fills (${cid.slice(0, 10)}…): ${describeError(e)}`))
+    .finally(() => (item.inflight = undefined));
+  await item.inflight;
+  return item.map;
+}
+/** chave do fill (sem numeração) → orderIds na ordem em que aparecem (casa com a numeração ":0", ":1"…). */
+function orderIndex(fills: DeskEntry[]): Map<string, string[]> {
+  const m = new Map<string, string[]>();
+  for (const f of fills) {
+    if (!f.orderId) continue;
+    const l = m.get(f.id);
+    l ? l.push(f.orderId) : m.set(f.id, [f.orderId]);
+  }
+  return m;
+}
+const baseKey = (id: string) => id.slice(0, id.lastIndexOf(":"));
+const repeatOf = (id: string) => Number(id.slice(id.lastIndexOf(":") + 1)) || 0;
+
 async function load(conditionIds: string[]): Promise<DeskEntry[]> {
   const set = new Set(conditionIds);
-  const [act, clob] = await Promise.allSettled([fromActivity(conditionIds), fromClobRecent(set)]);
+  const [act, clob, maps] = await Promise.allSettled([
+    fromActivity(conditionIds),
+    fromClobRecent(set),
+    // Sem travar a lista: se a CLOB demorar, as linhas vêm sem agrupar e agrupam na próxima atualização.
+    Promise.race([
+      Promise.all(conditionIds.map(orderMapFor)),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("tempo esgotado")), 4_000)),
+    ]),
+  ]);
   const byId = new Map<string, DeskEntry>();
   // Sem o histórico não dá para montar a lista completa: falha (o navegador mantém a última lista boa).
   if (act.status === "rejected") {
@@ -178,10 +237,16 @@ async function load(conditionIds: string[]): Promise<DeskEntry[]> {
       const prev = byId.get(e.id);
       if (prev) {
         if (e.feeBps != null) prev.feeBps = e.feeBps;
+        if (e.orderId) prev.orderId = e.orderId;
       } else byId.set(e.id, e);
     }
   } else log.warn(`entradas (CLOB): ${describeError(clob.reason)}`);
   const list = [...byId.values()].filter((e) => set.has(e.conditionId));
+  if (maps.status === "fulfilled") {
+    const all = new Map<string, string[]>();
+    for (const m of maps.value) for (const [k, v] of m) all.set(k, v);
+    for (const e of list) if (!e.orderId) e.orderId = all.get(baseKey(e.id))?.[repeatOf(e.id)];
+  }
   for (const e of list) {
     const m = findMarketByAsset(e.assetId);
     if (m) {

@@ -102,4 +102,19 @@ export function toast(kind: Toast["kind"], title: string, body?: string, ttl = 5
   setTimeout(() => setToasts((l) => l.filter((x) => x.id !== t.id)), ttl);
 }
 
+/** Aviso que muda de conteúdo enquanto a ordem anda (enviando → executada → na rede). Some `ttl` ms após `done`. */
+export function liveToast(kind: Toast["kind"], title: string, body?: string) {
+  const id = tid++;
+  let timer: number | undefined;
+  setToasts((l) => [{ id, kind, title, body }, ...l].slice(0, 6));
+  const update = (k: Toast["kind"], t: string, b?: string) =>
+    setToasts((l) => (l.some((x) => x.id === id) ? l.map((x) => (x.id === id ? { id, kind: k, title: t, body: b } : x)) : [{ id, kind: k, title: t, body: b }, ...l].slice(0, 6)));
+  const done = (ttl = 5000) => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => setToasts((l) => l.filter((x) => x.id !== id)), ttl);
+  };
+  done(60_000); // segurança: nunca fica para sempre
+  return { update, done };
+}
+
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);

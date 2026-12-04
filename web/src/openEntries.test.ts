@@ -61,3 +61,45 @@ test("cashout parcial reduz a taxa na mesma proporção", () => {
   expect(r[0].cost).toBeCloseTo(3.2, 6);
   expect(r[0].fee!).toBeCloseTo(0.17 * 10 / 15.625, 6);
 });
+
+test("cashout pela linha tira AQUELA linha, não a compra mais antiga", () => {
+  const old = e("BUY", 19.6, 0.5, 1000), a = e("BUY", 16.94, 0.59, 2000), b = e("BUY", 17.24, 0.58, 2000);
+  // Antes da venda aparecer no histórico: só o registro local
+  let r = openEntries([old, a, b], {}, { [b.id]: 17.24 });
+  expect(r.map((x) => x.id)).toEqual([old.id, a.id]);
+  // Depois que o histórico mostra a venda: não desconta duas vezes
+  r = openEntries([old, a, b, e("SELL", 17.24, 0.55, 3000)], {}, { [b.id]: 17.24 });
+  expect(r.map((x) => x.id)).toEqual([old.id, a.id]);
+  expect(r[0].shares).toBeCloseTo(19.6, 6);
+});
+
+test("venda de fora da mesa continua FIFO junto com uma venda com dono", () => {
+  const old = e("BUY", 10, 0.5, 1000), b = e("BUY", 10, 0.5, 2000), c = e("BUY", 10, 0.5, 2500);
+  const r = openEntries([old, b, c, e("SELL", 4, 0.5, 2600), e("SELL", 10, 0.5, 3000)], {}, { [c.id]: 10 });
+  expect(r.map((x) => x.id)).toEqual([old.id, b.id]);
+  expect(r[0].shares).toBeCloseTo(6, 6);
+});
+
+test("ordem fixa: linhas não trocam de lugar e as novas entram embaixo", async () => {
+  const { StableOrder } = await import("./openEntries");
+  const s = new StableOrder();
+  const id = (x: { id: string }) => x.id, t = (x: { t: number }) => x.t;
+  expect(s.sort([{ id: "b", t: 2 }, { id: "a", t: 1 }], id, t).map(id)).toEqual(["a", "b"]);
+  // horário mudou (fonte diferente) e chegou uma nova mais antiga: nada se move, a nova vai para o fim
+  expect(s.sort([{ id: "b", t: 0 }, { id: "c", t: -5 }, { id: "a", t: 9 }], id, t).map(id)).toEqual(["a", "b", "c"]);
+});
+
+test("fills parciais da mesma ordem limite viram uma linha só; ordens diferentes não", () => {
+  const f1 = { ...e("BUY", 13.18, 0.44, 1000), orderId: "O1" }, f2 = { ...e("BUY", 9.54, 0.44, 2000), orderId: "O1" };
+  const other = { ...e("BUY", 5, 0.44, 1500), orderId: "O2" };
+  const r = openEntries([f2, other, f1]);
+  expect(r.length).toBe(2);
+  const g = r.find((x) => x.id === "ord:O1")!;
+  expect(g.shares).toBeCloseTo(22.72, 6);
+  expect(g.cost).toBeCloseTo(22.72 * 0.44, 6);
+  expect(g.price).toBeCloseTo(0.44, 6);
+  expect(g.time).toBe(1000);
+  expect(g.fills).toBe(2);
+  // cashout da linha agrupada
+  expect(openEntries([f1, f2, other], {}, { "ord:O1": 22.72 }).map((x) => x.id)).toEqual([other.id]);
+});

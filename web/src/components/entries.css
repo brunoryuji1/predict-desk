@@ -18,7 +18,7 @@
 .ent-table th:nth-child(3) { width: 58px; }
 .ent-table th:nth-child(4) { width: 62px; }
 .ent-table th:nth-child(5) { width: 66px; }
-.ent-table th:last-child { width: 70px; }
+.ent-table th:last-child { width: 96px; }
 
 .ent-side { max-width: 0; line-height: 1.25; }
 .ent-mkt { color: var(--text); font-size: 11px; }
@@ -54,3 +54,14 @@
 }
 .ent-x:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
 .ent-x:disabled { opacity: 0.5; cursor: default; }
+
+/* Cashout: botão + progresso (vendido / total / falta) na mesma célula. */
+.ent-co { vertical-align: middle; }
+.ent-btn.running { color: var(--muted); cursor: progress; }
+.ent-prog { margin-top: 3px; font-size: 10px; line-height: 1.25; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ent-prog.ok { color: var(--ok); }
+.ent-prog.bad { color: var(--bad); }
+.ent-prog.warn { color: var(--warn); }
+.ent-prog-bar { height: 3px; background: var(--bg3); border-radius: 2px; overflow: hidden; margin-bottom: 2px; }
+.ent-prog-bar i { display: block; height: 100%; background: currentColor; transition: width 0.2s; }
+.ent-prog:not(.ok):not(.bad):not(.warn) .ent-prog-bar i { background: var(--ok); }
