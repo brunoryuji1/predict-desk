@@ -4,13 +4,21 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { account, api, entriesVersion, openOrders, status, type DeskEntry, type DeskEvent, type DeskMarket, type OpenOrder } from "../api";
 import { bestAsk, bestBid, subscribe, useBook } from "../marketWs";
 import { fCents, fLisbon, fLisbonTime, fOdd, fSigned, fUsd, sameLisbonDay } from "../format";
-import { busy, cancelOrders, cashoutEntry, soldAt } from "../trade";
-import { openEntries } from "../openEntries";
+import { busy, cancelOrders, cashoutEntry, cashoutLocked, cashouts, claims, soldAt, type CashoutProgress } from "../trade";
+import { openEntries, StableOrder } from "../openEntries";
 import "./entries.css";
 
 // Cache por partida (sobrevive a remontagens do painel: a lista nunca "pisca" vazia).
 const cache = new Map<string, DeskEntry[]>();
 const seenCids = new Map<string, Set<string>>(); // eventId → conditionIds já vistos nesta sessão
+// Lugar fixo de cada linha por partida (sobrevive a remontagens): nada reordena por lucro, horário ou fonte do dado.
+const entryOrder = new Map<string, StableOrder>();
+const orderOrder = new Map<string, StableOrder>();
+function orderOf(m: Map<string, StableOrder>, k: string) {
+  let o = m.get(k);
+  if (!o) m.set(k, (o = new StableOrder()));
+  return o;
+}
 const REFRESH_MS = 30_000;
 
 /** Custo mostrado na mesa: aposta menos a taxa de taker (pedido do Bruno, para conta rápida de cabeça). */
@@ -82,7 +90,9 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
   const pnl = () => (value() != null ? value()! - paid() : null);
 
 
-  const isBusy = () => !!busy()[`sellEntry:${props.e.id}`] || !!busy()[`sell:${props.e.assetId}`];
+  const key = () => `sellEntry:${props.e.id}`;
+  const isBusy = () => cashoutLocked(key(), props.e.assetId) || cashoutLocked(`sell:${props.e.assetId}`, props.e.assetId);
+  const prog = () => cashouts()[key()];
   const redeemable = () => !!pos()?.redeemable;
   const label = () => m()?.group ?? props.e.title;
 
@@ -94,7 +104,7 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
         title={
           props.e.fee
             ? `Aposta $${fUsd(props.e.cost)} − taxa $${fUsd(props.e.fee)} = $${fUsd(netCost(props.e))} líquido. Debitado da carteira: $${fUsd(paid())} (o P&L usa esse valor).`
-            : `Apostado $${fUsd(props.e.cost)} (sem taxa)`
+            : `Apostado $${fUsd(props.e.cost)} (sem taxa)${(props.e.fills ?? 1) > 1 ? ` · ${props.e.fills} execuções da mesma ordem` : ""}`
         }
       >
         $ {fUsd(netCost(props.e))}
@@ -107,17 +117,43 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
         </div>
         <div class={`ent-pl ${pnl() == null ? "" : pnl()! >= 0 ? "pos" : "neg"}`}>{pnl() != null ? `$ ${pnl()! < 0 ? "-" : "+"}${fUsd(Math.abs(pnl()!))}` : ""}</div>
       </td>
-      <td>
+      <td class="ent-co">
         <button
           class="btn ent-btn"
+          classList={{ running: isBusy() }}
           disabled={isBusy() || redeemable()}
           title={redeemable() ? "Mercado resolvido: resgate na Polymarket" : "Cotar e vender esta entrada (limitado ao saldo real em carteira)"}
           onClick={() => cashoutEntry(props.e, held(), tick(), label())}
         >
-          {isBusy() ? "…" : "Cashout"}
+          {buttonText(prog(), isBusy())}
         </button>
+        <Show when={prog()}>{(p) => <CashoutStatus p={p()} />}</Show>
       </td>
     </tr>
+  );
+}
+
+function buttonText(p: CashoutProgress | undefined, busy: boolean) {
+  if (p?.phase === "checking") return "Conferindo…";
+  if (p?.phase === "confirm") return "Confirme…";
+  if (p?.phase === "selling") return "Vendendo…";
+  return busy ? "Aguarde…" : "Cashout";
+}
+
+/** Ao lado do botão: quanto já foi vendido, quanto falta e quanto entrou. */
+function CashoutStatus(props: { p: CashoutProgress }) {
+  const pct = () => (props.p.total > 0 ? Math.min(100, (props.p.sold / props.p.total) * 100) : 0);
+  const left = () => Math.max(0, props.p.total - props.p.sold);
+  const tone = () => (props.p.phase === "done" ? "ok" : props.p.phase === "error" ? "bad" : props.p.phase === "partial" ? "warn" : "");
+  const moving = () => props.p.phase === "selling" || props.p.phase === "done" || props.p.phase === "partial";
+  return (
+    <div class={`ent-prog ${tone()}`} title={`Vendido ${fUsd(props.p.sold)} de ${fUsd(props.p.total)} sh · recebido $${fUsd(props.p.usd)}`}>
+      <Show when={moving()} fallback={<div>{props.p.msg ?? (props.p.phase === "checking" ? "saldo…" : props.p.phase === "confirm" ? "na janela" : "")}</div>}>
+        <div class="ent-prog-bar"><i style={{ width: `${pct()}%` }} /></div>
+        <div>{fUsd(props.p.sold)}/{fUsd(props.p.total)} sh</div>
+        <div>{props.p.phase === "done" ? `✓ $${fUsd(props.p.usd)}` : `falta ${fUsd(left())}`}</div>
+      </Show>
+    </div>
   );
 }
 
@@ -173,7 +209,7 @@ export function Entries(props: { event: DeskEvent }) {
       const prev = new Map(list().map((e) => [e.id, e]));
       const data = fresh.map((d) => {
         const p = prev.get(d.id);
-        return p && p.shares === d.shares && p.cost === d.cost && p.fee === d.fee && p.price === d.price && p.feeBps === d.feeBps ? p : d;
+        return p && p.shares === d.shares && p.cost === d.cost && p.fee === d.fee && p.price === d.price && p.feeBps === d.feeBps && p.orderId === d.orderId ? p : d;
       });
       cache.set(ev().id, data);
       setList(data);
@@ -213,12 +249,26 @@ export function Entries(props: { event: DeskEvent }) {
   const orders = createMemo(() => {
     const cs = new Set(cids().split(","));
     const as = new Set(ev().markets.flatMap((m) => m.assetIds));
-    return openOrders().filter((o) => o.remaining > 0 && (cs.has(o.conditionId) || as.has(o.assetId)));
+    const list = openOrders().filter((o) => o.remaining > 0 && (cs.has(o.conditionId) || as.has(o.assetId)));
+    return orderOf(orderOrder, ev().id).sort(list, (o) => o.id, (o) => orderTime(o.createdAt) ?? 0);
   });
 
   // Só entradas ainda em carteira: some quando o cashout vendeu tudo (na hora) ou quando a conta,
   // atualizada depois da compra, já não tem shares desse lado (vendido em outro lugar).
-  const open = createMemo(() => openEntries(list(), soldAt()));
+  // Reaproveita a linha quando nada mudou (linha parcial vira objeto novo a cada cálculo): o botão não é recriado sob o mouse.
+  let prevOpen = new Map<string, DeskEntry>();
+  const open = createMemo(() => {
+    const next = new Map<string, DeskEntry>();
+    const out = openEntries(list(), soldAt(), claims()).map((e) => {
+      const p = prevOpen.get(e.id);
+      const same = !!p && p.shares === e.shares && p.cost === e.cost && p.fee === e.fee && p.price === e.price && p.feeBps === e.feeBps;
+      const row = same ? p! : e;
+      next.set(e.id, row);
+      return row;
+    });
+    prevOpen = next;
+    return orderOf(entryOrder, ev().id).sort(out, (e) => e.id, (e) => e.time);
+  });
 
   const totals = createMemo(() => {
     let cost = 0, win = 0;

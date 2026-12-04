@@ -29,6 +29,13 @@ const account = {
     { assetId: "111", conditionId: "0xc1", title: "Aurora vs PlayTime", outcome: "Aurora", size: 15.87, avgPrice: 0.63, cost: 10, currentPrice: 0.84, value: 13.3, pnl: 3.3, redeemable: false },
   ],
 };
+// Entradas demo: uma ordem limite executada em 2 partes (vira 1 linha) e uma compra a mercado.
+const now = Date.now();
+const ent = (id: string, shares: number, price: number, t: number, orderId?: string) => ({
+  id, time: now - t, conditionId: "0xc1", assetId: "111", outcome: "Aurora", title: "Match", group: "Vencedor da partida",
+  side: "BUY", shares, price, cost: shares * price, txHash: id, source: "activity", orderId,
+});
+const demoEntries = [ent("t3:111:4.2", 9.54, 0.44, 60e3, "O1"), ent("t2:111:5.8", 13.18, 0.44, 120e3, "O1"), ent("t1:111:6.33", 6.33, 0.63, 300e3, "O0")];
 const mid: Record<string, number> = { "111": 0.84, "222": 0.161, "333": 0.55, "444": 0.46, "555": 0.5, "666": 0.51 };
 function book(id: string) {
   const m = mid[id] ?? 0.5;
@@ -48,7 +55,17 @@ Bun.serve<{ kind: string; ids: Set<string> }>({
         [u.searchParams.get("conditionId") === "0xc1" ? "111" : "333"]: [1, 2, 3, 4, 5, 6].map((i) => ({ wallet: "0x" + i, name: `holder${i}`, amount: 100000 / i, avgPrice: 0.7, value: 80000 / i, pnl: (i % 2 ? 1 : -1) * 5000 * i })),
         [u.searchParams.get("conditionId") === "0xc1" ? "222" : "444"]: [1, 2, 3].map((i) => ({ wallet: "0x" + i, name: `0xF2${i}A19b`, amount: 15000 / i, avgPrice: 0.2, value: 3000 / i, pnl: 400000 / i })),
       });
-    if (u.pathname === "/api/order") return Response.json({ clientId: "x", ok: true, status: "matched", filledShares: 11.9, spent: 10, avgPrice: 0.84, ms: 142, timings: [] });
+    if (u.pathname === "/api/entries") return Response.json(demoEntries);
+    if (u.pathname === "/api/balance") return Response.json({ shares: 29.05 });
+    if (u.pathname === "/api/order") {
+      // Venda demo: o book absorve no máximo 5 shares por vez (mostra o progresso vendido / falta).
+      return req.json().then(async (o: any) => {
+        await Bun.sleep(700);
+        if (o.side !== "SELL") return Response.json({ clientId: "x", ok: true, status: "matched", filledShares: 11.9, spent: 10, avgPrice: 0.84, ms: 142, timings: [] });
+        const f = Math.min(5, o.shares);
+        return Response.json({ clientId: "x", ok: true, status: "matched", filledShares: f, spent: f * 0.83, avgPrice: 0.83, ms: 700, timings: [] });
+      });
+    }
     if (u.pathname.startsWith("/api")) return Response.json({ ok: true });
     const f = resolve(dist, "." + u.pathname);
     if (u.pathname !== "/" && existsSync(f)) return new Response(Bun.file(f));

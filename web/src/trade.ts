@@ -186,9 +186,56 @@ export function quoteSale(assetId: string, shares: number, tick = 0.01, track = 
   return { shares, filled, usd: s.usd, avg: filled > 0 ? s.usd / filled : null, worst, bid, limitPrice };
 }
 
+// ---------- progresso do cashout (mostrado ao lado do botão) ----------
+export type CashoutPhase = "checking" | "confirm" | "selling" | "done" | "partial" | "error";
+export type CashoutProgress = { phase: CashoutPhase; total: number; sold: number; usd: number; msg?: string };
+/** chave do botão (sellEntry:<id> / sell:<asset>) → progresso. */
+export const [cashouts, setCashouts] = createSignal<Record<string, CashoutProgress>>({});
+const clearTimers = new Map<string, number>();
+function progress(key: string, p: CashoutProgress | null, clearAfterMs = 0) {
+  clearTimeout(clearTimers.get(key));
+  setCashouts((c) => {
+    const n = { ...c };
+    if (p) n[key] = p;
+    else delete n[key];
+    return n;
+  });
+  if (p && clearAfterMs) clearTimers.set(key, window.setTimeout(() => progress(key, null), clearAfterMs));
+}
+/** Um cashout por token por vez: todas as linhas do mesmo lado ficam travadas enquanto um roda. */
+const sellingAsset = (assetId: string) => !!busy()[`asset:${assetId}`];
+export const cashoutLocked = (key: string, assetId: string) => {
+  const p = cashouts()[key];
+  return sellingAsset(assetId) || (!!p && (p.phase === "checking" || p.phase === "confirm" || p.phase === "selling"));
+};
+
+// ---------- vendas com dono (cashout de uma linha) ----------
+// Guarda quantas shares cada linha já vendeu pelo botão dela; a mesa tira a linha certa (ver openEntries).
+const CLAIMS_LS = "pd:cashoutClaims";
+let savedClaims: Record<string, number> = {};
+try {
+  savedClaims = JSON.parse(localStorage.getItem(CLAIMS_LS) ?? "{}");
+} catch {}
+export const [claims, setClaims] = createSignal<Record<string, number>>(savedClaims);
+function addClaim(entryId: string, shares: number) {
+  setClaims((c) => {
+    const n = { ...c, [entryId]: (c[entryId] ?? 0) + shares };
+    const keys = Object.keys(n);
+    if (keys.length > 500) for (const k of keys.slice(0, keys.length - 500)) delete n[k];
+    localStorage.setItem(CLAIMS_LS, JSON.stringify(n));
+    return n;
+  });
+}
+
+const withTimeout = <T,>(p: Promise<T>, ms: number) =>
+  Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error("tempo esgotado")), ms))]);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const MAX_ROUNDS = 4; // FAK que executou só parte: tenta o resto mais algumas vezes, nunca abaixo do preço confirmado
+
 /**
  * Cashout com cotação ao vivo no modal: vende `shares` a mercado com preço mínimo (pior nível − slippage).
- * O preço enviado é o da cotação no instante do clique em confirmar, igual ao que está na tela.
+ * O preço mínimo é o da cotação no instante do clique em confirmar, igual ao que está na tela.
+ * Se o book só absorver parte, tenta o restante (mesmo preço mínimo) e mostra vendido / falta ao lado do botão.
  */
 async function sellWithQuote(o: {
   key: string;
@@ -199,86 +246,140 @@ async function sellWithQuote(o: {
   cost: number; // custo dessas shares pedidas, para o P/L
   label?: string; // "A entrada" / "A posição", para o aviso de ajuste
   tick: number;
+  entryId?: string; // cashout de uma linha: a venda fica marcada nela
 }) {
-  if (busy()[o.key] || busy()[`sell:${o.assetId}`]) return;
-  // Saldo real do token (CLOB), não a lista de posições, que atualiza com atraso:
-  // evita tentar vender de novo shares já vendidas num cashout anterior.
-  mark(o.key, true);
-  let real: number;
+  if (cashoutLocked(o.key, o.assetId)) return;
+  const lock = `asset:${o.assetId}`;
+  mark(lock, true);
+  progress(o.key, { phase: "checking", total: o.shares, sold: 0, usd: 0 });
+  let sold = 0, usd = 0;
   try {
-    real = await api.tokenBalance(o.assetId);
-  } catch {
-    real = o.shares; // sem resposta: segue com o pedido; o servidor confere de novo no envio
-  } finally {
-    mark(o.key, false);
-  }
-  if (real < 0.01) {
-    markSold(o.assetId);
-    api.refreshAccount().catch(() => {});
-    return toast(
-      "err",
-      "Nada a vender",
-      real > 0
-        ? `Essa posição já foi vendida. Sobrou ${real.toLocaleString("pt-PT", { maximumFractionDigits: 4 })} share, pequeno demais para vender.`
-        : "Essa posição já foi vendida.",
-    );
-  }
-  const want = o.shares;
-  o = { ...o, shares: Math.min(want, real), cost: want > 0 ? o.cost * (Math.min(want, real) / want) : 0 };
-  const note =
-    o.shares < want - 1e-6 ? `${o.label ?? "A posição"} mostrava ${fUsd(want)} sh, mas a carteira tem ${fUsd(o.shares)}: vende só isso.` : undefined;
-  if (busy()[o.key] || busy()[`sell:${o.assetId}`]) return;
-  const off = subscribe([o.assetId]); // garante book ao vivo mesmo fora da mesa (ex.: gaveta de posições)
-  let q: SaleQuote | null = null;
-  try {
-    const ok = await ask({
-      title: "Confirmar cashout",
-      subtitle: [o.outcome, o.market].filter(Boolean).join(" · "),
-      live: true,
-      view: () => {
-        q = quoteSale(o.assetId, o.shares, o.tick, true);
-        if (!q)
+    // Saldo real do token (CLOB), não a lista de posições, que atualiza com atraso:
+    // evita tentar vender de novo shares já vendidas num cashout anterior. Sem resposta em 2,5 s, segue (o servidor confere de novo).
+    let real: number;
+    try {
+      real = await withTimeout(api.tokenBalance(o.assetId), 2_500);
+    } catch {
+      real = o.shares;
+    }
+    if (real < 0.01) {
+      markSold(o.assetId);
+      api.refreshAccount().catch(() => {});
+      progress(o.key, { phase: "error", total: o.shares, sold: 0, usd: 0, msg: "Já vendida" }, 6_000);
+      return toast(
+        "err",
+        "Nada a vender",
+        real > 0
+          ? `Essa posição já foi vendida. Sobrou ${real.toLocaleString("pt-PT", { maximumFractionDigits: 4 })} share, pequeno demais para vender.`
+          : "Essa posição já foi vendida.",
+      );
+    }
+    const want = o.shares;
+    o = { ...o, shares: Math.min(want, real), cost: want > 0 ? o.cost * (Math.min(want, real) / want) : 0 };
+    const note =
+      o.shares < want - 1e-6 ? `${o.label ?? "A posição"} mostrava ${fUsd(want)} sh, mas a carteira tem ${fUsd(o.shares)}: vende só isso.` : undefined;
+    progress(o.key, { phase: "confirm", total: o.shares, sold: 0, usd: 0 });
+
+    const off = subscribe([o.assetId]); // garante book ao vivo mesmo fora da mesa (ex.: gaveta de posições)
+    let q: SaleQuote | null = null;
+    try {
+      const ok = await ask({
+        title: "Confirmar cashout",
+        subtitle: [o.outcome, o.market].filter(Boolean).join(" · "),
+        live: true,
+        view: () => {
+          q = quoteSale(o.assetId, o.shares, o.tick, true);
+          if (!q)
+            return {
+              hero: { label: "Recebimento estimado", value: "—", note: "Aguardando o book…" },
+              warn: "Sem compradores neste lado agora (book vazio ou carregando).",
+              confirm: "Confirmar cashout",
+              disabled: true,
+            };
+          const pl = q.usd - o.cost;
+          const short = q.filled < o.shares - 1e-6;
           return {
-            hero: { label: "Recebimento estimado", value: "—", note: "Aguardando o book…" },
-            warn: "Sem compradores neste lado agora (book vazio ou carregando).",
-            confirm: "Confirmar cashout",
-            disabled: true,
+            hero: { label: "Recebimento estimado", value: `$${fUsd(q.usd)}`, note: "Antes de taxas. O valor final depende da execução." },
+            rows: [
+              { k: "Shares a vender", v: fUsd(o.shares) },
+              { k: "Preço médio estimado", v: fPrice(q.avg) },
+              { k: "Pago por estas shares (com taxa)", v: `$${fUsd(o.cost)}` },
+              { k: "P/L estimado", v: fSigned(pl), tone: pl >= 0 ? "pos" : "neg" },
+              { k: "Pior nível usado", v: q.worst != null ? fCents(q.worst) : "—" },
+              { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: `Pior nível − ${prefs.slippageTicks} tick(s) de slippage` },
+              { k: "Tipo", v: fType() },
+            ],
+            warn:
+              [note, short ? `O book só absorve ${fUsd(q.filled)} de ${fUsd(o.shares)} shares agora; o resto é tentado de novo, nunca abaixo do preço mínimo.` : ""]
+                .filter(Boolean)
+                .join(" ") || undefined,
+            confirm: `Confirmar cashout · $${fUsd(q.usd)}`,
           };
-        const pl = q.usd - o.cost;
-        const short = q.filled < o.shares - 1e-6;
-        return {
-          hero: { label: "Recebimento estimado", value: `$${fUsd(q.usd)}`, note: "Antes de taxas. O valor final depende da execução." },
-          rows: [
-            { k: "Shares a vender", v: fUsd(o.shares) },
-            { k: "Preço médio estimado", v: fPrice(q.avg) },
-            { k: "Pago por estas shares (com taxa)", v: `$${fUsd(o.cost)}` },
-            { k: "P/L estimado", v: fSigned(pl), tone: pl >= 0 ? "pos" : "neg" },
-            { k: "Pior nível usado", v: q.worst != null ? fCents(q.worst) : "—" },
-            { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: `Pior nível − ${prefs.slippageTicks} tick(s) de slippage` },
-            { k: "Tipo", v: fType() },
-          ],
-          warn: [note, short ? `O book só absorve ${fUsd(q.filled)} de ${fUsd(o.shares)} shares agora.` : ""].filter(Boolean).join(" ") || undefined,
-          confirm: `Confirmar cashout · $${fUsd(q.usd)}`,
-        };
-      },
-    });
-    if (!ok) return;
-    q = quoteSale(o.assetId, o.shares, o.tick); // mesma cotação da tela no instante do clique
-    if (!q) return toast("err", "Sem compradores para este lado agora", "Book indisponível ou sem bids");
-  } finally {
-    off();
-  }
-  mark(o.key, true);
-  const t0 = performance.now();
-  try {
-    const r = await api.order({ clientId: uid(), assetId: o.assetId, side: "SELL", shares: o.shares, limitPrice: q.limitPrice, orderType: prefs.orderType });
-    report(`Cashout ${o.outcome}`, r, t0);
-    // Vendeu tudo o que havia: tira as entradas desse lado da mesa sem esperar a lista de posições.
-    if (r.ok && o.shares >= real - 0.01 && (r.filledShares ?? 0) >= o.shares - 0.01) markSold(o.assetId);
+        },
+      });
+      if (!ok) return progress(o.key, null);
+      q = quoteSale(o.assetId, o.shares, o.tick); // mesma cotação da tela no instante do clique
+      if (!q) {
+        progress(o.key, { phase: "error", total: o.shares, sold: 0, usd: 0, msg: "Sem compradores" }, 8_000);
+        return toast("err", "Sem compradores para este lado agora", "Book indisponível ou sem bids");
+      }
+    } finally {
+      off();
+    }
+
+    const limitPrice = q.limitPrice;
+    const t0 = performance.now();
+    let lastErr: string | undefined;
+    let last: Awaited<ReturnType<typeof api.order>> | undefined;
+    for (let round = 0; round < (prefs.orderType === "FOK" ? 1 : MAX_ROUNDS); round++) {
+      const left = Math.floor((o.shares - sold) * 100 + 1e-9) / 100;
+      if (left < 0.01) break;
+      if (round > 0) {
+        // Só tenta de novo se ainda houver comprador no preço mínimo confirmado.
+        await sleep(350);
+        const bid = bestBid(untrack(() => useBook(o.assetId)));
+        if (bid == null || bid < limitPrice) break;
+      }
+      progress(o.key, { phase: "selling", total: o.shares, sold, usd });
+      const r = await api.order({ clientId: uid(), assetId: o.assetId, side: "SELL", shares: left, limitPrice, orderType: prefs.orderType });
+      last = r;
+      if (!r.ok) {
+        lastErr = r.error ?? r.code;
+        break;
+      }
+      const f = r.filledShares ?? 0;
+      if (f <= 0) break;
+      sold += f;
+      usd += r.spent ?? 0;
+      if (o.entryId) addClaim(o.entryId, f);
+      progress(o.key, { phase: "selling", total: o.shares, sold, usd });
+    }
+
+    const total = Math.round(performance.now() - t0);
+    const left = Math.max(0, o.shares - sold);
+    if (sold > 0) {
+      const avg = sold > 0 ? usd / sold : 0;
+      toast(
+        left < 0.01 ? "ok" : "info",
+        left < 0.01 ? `Cashout ${o.outcome}: ${fUsd(sold)} sh @ ${fOdd(avg)}` : `Cashout ${o.outcome}: vendeu ${fUsd(sold)} de ${fUsd(o.shares)} sh`,
+        `$${fUsd(usd)} recebidos${left >= 0.01 ? ` · faltam ${fUsd(left)} sh (sem comprador no preço mínimo)` : ""} · ${total} ms`,
+        left < 0.01 ? 5000 : 9000,
+      );
+      progress(o.key, { phase: left < 0.01 ? "done" : "partial", total: o.shares, sold, usd }, left < 0.01 ? 6_000 : 20_000);
+      // Vendeu tudo o que havia: tira as entradas desse lado da mesa sem esperar a lista de posições.
+      if (o.shares >= real - 0.01 && left < 0.01) markSold(o.assetId);
+    } else if (lastErr) {
+      toast("err", `Cashout ${o.outcome} falhou`, `${lastErr} · ${total} ms`, 9000);
+      progress(o.key, { phase: "error", total: o.shares, sold: 0, usd: 0, msg: "Falhou" }, 10_000);
+    } else {
+      toast("info", `Cashout ${o.outcome}: nada executado`, `${last?.status ?? ""} Sem comprador no preço mínimo · ${total} ms`, 8000);
+      progress(o.key, { phase: "error", total: o.shares, sold: 0, usd: 0, msg: "Nada vendido" }, 10_000);
+    }
   } catch (err) {
-    toast("err", "Cashout falhou", String((err as Error).message));
+    toast("err", "Cashout falhou", String((err as Error).message), 9000);
+    progress(o.key, { phase: sold > 0 ? "partial" : "error", total: o.shares, sold, usd, msg: "Falhou" }, 15_000);
   } finally {
-    mark(o.key, false);
+    mark(lock, false);
   }
 }
 
@@ -303,5 +404,6 @@ export function cashoutEntry(
     cost: e.cost + (e.fee ?? 0), // P/L do modal sobre o que foi debitado (aposta + taxa)
     label: "A entrada",
     tick,
+    entryId: e.id,
   });
 }
