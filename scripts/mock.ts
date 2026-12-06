@@ -45,7 +45,7 @@ function book(id: string) {
 const html = () => readFileSync(resolve(dist, "index.html"), "utf8").replace("</head>", `<meta name="desk-token" content="demo"></head>`);
 const subs = new Set<any>();
 const apps = new Set<any>();
-let demoBalance = 29.05, demoOrder = 0;
+let demoBalance = 29.05, demoOrder = 0, pendingSell = false;
 Bun.serve<{ kind: string; ids: Set<string> }>({
   port: 8787, hostname: "127.0.0.1",
   fetch(req, srv) {
@@ -65,6 +65,15 @@ Bun.serve<{ kind: string; ids: Set<string> }>({
       return req.json().then(async (o: any) => {
         await Bun.sleep(300);
         const orderId = `0xdemo${++demoOrder}`;
+        // MOCK_DELAYED=1: imita os mercados de esporte. A venda volta "delayed" com 0, casa inteira ~1,5 s depois,
+        // e outra venda enviada nesse meio-tempo é recusada por saldo (como a CLOB faz).
+        if (process.env.MOCK_DELAYED && o.side === "SELL") {
+          if (pendingSell) return Response.json({ clientId: "x", ok: false, code: "RequestRejectedError", error: "Saldo ou aprovação insuficiente · not enough balance / allowance", ms: 200, timings: [] });
+          const all = Math.min(o.shares, demoBalance);
+          pendingSell = true;
+          setTimeout(() => ((demoBalance -= all), (pendingSell = false)), 1500);
+          return Response.json({ clientId: "x", orderId, ok: true, status: "delayed", filledShares: 0, spent: 0, ms: 90, timings: [] });
+        }
         const f = o.side === "SELL" ? Math.min(5, o.shares) : 11.9;
         const userEvt = (status: string) => {
           const msg = JSON.stringify({ type: "user", data: { topic: "user", type: "trade", payload: { takerOrderId: orderId, status, size: String(f) } } });

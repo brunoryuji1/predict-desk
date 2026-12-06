@@ -392,6 +392,7 @@ async function sellWithQuote(o: {
     }
 
     let limitPrice = q.limitPrice;
+    const quoteAvg = q.avg;
     const t0 = performance.now();
     const T = () => `${((performance.now() - t0) / 1000).toFixed(1)}s`;
 
@@ -416,6 +417,18 @@ async function sellWithQuote(o: {
       push();
     });
 
+    const freshWallet = async () => {
+      try {
+        const w = await withTimeout(api.tokenBalance(o.assetId), 2_000);
+        if (wallet == null || Math.abs(w - wallet) > 1e-6) steps.push(`${T()} carteira ${fUsd(w)} sh`);
+        wallet = w;
+        push();
+        return w;
+      } catch {
+        return wallet;
+      }
+    };
+
     let lastErr: string | undefined;
     let stoppedBy: string | undefined = "limite de tentativas";
     let last: Awaited<ReturnType<typeof api.order>> | undefined;
@@ -436,25 +449,48 @@ async function sellWithQuote(o: {
         }
         steps.push(`${T()} enviando venda de ${fUsd(left)} sh`);
         push();
+        const before = sold;
         const r = await api.order({ clientId: uid(), assetId: o.assetId, side: "SELL", shares: left, limitPrice, orderType: prefs.orderType });
         last = r;
-        if (!r.ok) {
-          lastErr = r.error ?? r.code;
-          steps.push(`${T()} recusada: ${lastErr}`);
-          break;
-        }
-        const f = r.filledShares ?? 0;
-        steps.push(`${T()} executou ${fUsd(f)} sh por $${fUsd(r.spent ?? 0)} (${r.status ?? ""}, servidor ${Math.round(r.ms)} ms)`);
+        let f = r.ok ? (r.filledShares ?? 0) : 0;
+        let spent = r.ok ? (r.spent ?? 0) : 0;
+        if (r.ok) steps.push(`${T()} resposta: ${fUsd(f)} sh por $${fUsd(spent)} (${r.status ?? ""}, servidor ${Math.round(r.ms)} ms)`);
+        else steps.push(`${T()} recusada: ${r.error ?? r.code}`);
+        if (r.ok && r.orderId) mine.set(r.orderId, f);
+
+        // A carteira é a verdade. Ordem "delayed" (atraso dos mercados de esporte) volta com 0 e casa segundos depois;
+        // "saldo insuficiente" costuma ser justamente uma venda anterior que já casou. Antes de concluir
+        // "nada vendido" ou mandar outra ordem, espera a carteira (até 8 s) e conta o que saiu dela.
         if (f <= 0) {
-          // Nada casou (o book andou durante o envio): tenta de novo no preço atual.
+          const until = performance.now() + 8_000;
+          let w = await freshWallet();
+          while ((w == null || real - w <= before + 0.01) && performance.now() < until) {
+            await sleep(400);
+            w = await freshWallet();
+          }
+          const byWallet = w != null ? Math.min(o.shares, real - w) - before : 0;
+          if (byWallet >= 0.01) {
+            f = byWallet;
+            spent = byWallet * (quoteAvg ?? limitPrice); // estimativa; o valor exato aparece no histórico
+            steps.push(`${T()} carteira confirma venda de ${fUsd(f)} sh`);
+            if (r.ok && r.orderId) mine.set(r.orderId, f);
+          }
+        }
+        if (f <= 0) {
+          if (!r.ok) {
+            lastErr = r.error ?? r.code;
+            break;
+          }
+          // Nada casou e a carteira não mudou (o book andou durante o envio): tenta de novo no preço atual.
           stoppedBy = "o book não absorveu";
           continue;
         }
+        lastErr = undefined;
         sold += f;
-        usd += r.spent ?? 0;
-        if (r.orderId) mine.set(r.orderId, f);
+        usd += spent;
         if (o.entryId) addClaim(o.entryId, f);
         push();
+        if (!r.ok) break; // a venda veio pela carteira depois de um erro: não insiste
       }
 
       // ---- liquidação: espera a rede confirmar e a carteira refletir (até 25 s), mostrando cada passo ----
@@ -488,6 +524,17 @@ async function sellWithQuote(o: {
       offChain();
     }
 
+    // Conferência final pela carteira: o que saiu dela além do contado (ex.: ordem atrasada que casou depois) entra como vendido.
+    if (wallet != null) {
+      const extra = Math.min(o.shares, real - wallet) - sold;
+      if (extra >= 0.01) {
+        sold += extra;
+        usd += extra * (quoteAvg ?? limitPrice);
+        if (o.entryId) addClaim(o.entryId, extra);
+        lastErr = undefined;
+        steps.push(`${T()} carteira mostra mais ${fUsd(extra)} sh vendidas`);
+      }
+    }
     const total = Math.round(performance.now() - t0);
     const left = Math.max(0, o.shares - sold);
     steps.push(`${T()} fim: vendido ${fUsd(sold)} de ${fUsd(o.shares)} sh`);
