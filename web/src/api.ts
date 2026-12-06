@@ -46,6 +46,10 @@ export type DeskPosition = {
   eventSlug?: string;
   lastAt?: number;
 };
+/** /api/history: compras, vendas e resgates dos últimos N dias (agregados por dia em history.ts). */
+export type HistoryTrade = { time: number; conditionId: string; assetId: string; outcome: string; title: string; side: "BUY" | "SELL"; shares: number; price: number; cost: number; fee: number };
+export type HistoryRedeem = { time: number; conditionId: string; outcome: string; amount: number };
+export type History = { since: number; trades: HistoryTrade[]; redeems: HistoryRedeem[]; truncated: boolean };
 export type Account = { cash: number; portfolio: number; positions: DeskPosition[]; updatedAt: number };
 export type Status = {
   authenticated: boolean;
@@ -135,6 +139,8 @@ export const api = {
   /** Entradas (fills de compra) da conta nos mercados informados. */
   entries: (conditionIds: string[]) =>
     req<DeskEntry[]>(`/api/entries?side=ALL&conditionIds=${encodeURIComponent(conditionIds.join(","))}`),
+  /** Histórico da conta (compras, vendas, resgates) dos últimos `days` dias. */
+  history: (days: number) => req<History>(`/api/history?days=${days}`),
 };
 
 // ---------- WS do servidor local ----------

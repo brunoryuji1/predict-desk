@@ -45,19 +45,20 @@ function findMarket(conditionId: string): { ev: DeskEvent; m: DeskMarket } | nul
   return null;
 }
 
-/** Rótulo do mercado e "vs adversário" no formato das Entradas. */
-function describe(p: DeskPosition): { label: string; opp: string } {
-  const f = findMarket(p.conditionId);
+/** Rótulo do mercado e "vs adversário" no formato das Entradas (também usado no Histórico). */
+export function describeSide(conditionId: string, title: string, outcome: string): { label: string; opp: string } {
+  const f = findMarket(conditionId);
   if (f) {
-    const opp = opponentOf(f.ev, f.m, p.outcome);
+    const opp = opponentOf(f.ev, f.m, outcome);
     const t = f.ev.teams;
     return { label: f.m.group, opp: opp ? `vs ${opp}` : t.length >= 2 ? `${t[0].name} x ${t[1].name}` : "" };
   }
-  const { label, teams } = parseTitle(p.title);
+  const { label, teams } = parseTitle(title);
   const norm = (s: string) => s.trim().toLowerCase();
-  const i = teams.findIndex((t) => norm(t) === norm(p.outcome));
+  const i = teams.findIndex((t) => norm(t) === norm(outcome));
   return { label, opp: i >= 0 ? `vs ${teams[1 - i]}` : teams.length === 2 ? `${teams[0]} x ${teams[1]}` : "" };
 }
+const describe = (p: DeskPosition) => describeSide(p.conditionId, p.title, p.outcome);
 
 /** Destaca a mesa da partida (rola até ela e pisca a borda). */
 export function focusPanel(eventId: string) {
