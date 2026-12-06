@@ -83,6 +83,52 @@ function nothingToSell(held: number) {
   );
 }
 
+// ---------- ordens "delayed" (atraso de matching dos mercados de esporte) ----------
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const DELAY_WAIT_MS = 12_000;
+/**
+ * Acompanha a ordem até sair de "delayed" (consulta a cada 250 ms) e devolve o executado de verdade.
+ * making/taking no mesmo sentido da resposta da CLOB: venda = shares dadas / USD recebidos; compra = USD / shares.
+ */
+async function waitDelayed(orderId: string, r: OrderRequest, t0: number) {
+  const c = getSecure();
+  const since = Math.floor(Date.now() / 1000) - 30;
+  const until = performance.now() + DELAY_WAIT_MS;
+  let o: any = null;
+  while (performance.now() < until) {
+    await sleep(250);
+    o = await c.fetchOrder({ orderId }).catch(() => null); // logo após o envio a CLOB pode ainda não achar a ordem
+    if (o && !/^(delayed|live)$/i.test(String(o.status))) break;
+  }
+  if (!o) {
+    log.warn(`ORDEM ${orderId.slice(0, 10)}… delayed sem resposta em ${DELAY_WAIT_MS / 1000}s`);
+    return null;
+  }
+  const shares = Number(o.sizeMatched) || 0;
+  // USD real pelos fills da ordem (preço de cada maker); sem eles, o preço limite como estimativa.
+  let usd = 0, got = 0;
+  if (shares > 0) {
+    try {
+      const page = await c.listAccountTrades({ after: String(since) }).firstPage();
+      for (const t of page.items as any[]) {
+        if (String(t.takerOrderId) !== orderId || /FAILED/i.test(String(t.status ?? ""))) continue;
+        for (const m of t.makerOrders ?? []) {
+          const amt = Number(m.matchedAmount) || 0;
+          const p = String(m.assetId ?? m.tokenId) === r.assetId ? Number(m.price) : 1 - Number(m.price);
+          got += amt;
+          usd += amt * p;
+        }
+      }
+    } catch (e) {
+      log.warn(`fills da ordem delayed: ${describeError(e)}`);
+    }
+    if (got < shares - 1e-6) usd += (shares - got) * Number(o.price || r.limitPrice);
+  }
+  const status = `${String(o.status).toLowerCase()} (após atraso)`;
+  log.info(`ORDEM delayed → ${o.status}: ${shares.toFixed(2)} sh, $${usd.toFixed(2)} em ${Math.round(performance.now() - t0)}ms`);
+  return r.side === "SELL" ? { making: shares, taking: usd, status } : { making: usd, taking: shares, status };
+}
+
 function friendly(msg: string) {
   for (const [re, txt] of FRIENDLY) if (re.test(msg)) return `${txt} · ${msg}`;
   return msg;
@@ -153,7 +199,7 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
             ...builder,
           }),
     );
-    const ms = +(performance.now() - t0).toFixed(1);
+    let ms = +(performance.now() - t0).toFixed(1);
     refreshAccount();
     // A lista de posições da data-api demora alguns segundos para refletir o fill:
     // atualiza de novo depois, para a posição vendida sair da mesa sem esperar o ciclo normal.
@@ -162,12 +208,20 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
       log.warn(`ORDEM REJEITADA ${r.side} ${r.assetId.slice(0, 10)}… ${result.code}: ${result.message} (${ms}ms)`);
       return { clientId: r.clientId, ok: false, code: String(result.code), error: friendly(result.message), ms, timings };
     }
-    const making = Number(result.makingAmount);
-    const taking = Number(result.takingAmount);
+    let making = Number(result.makingAmount);
+    let taking = Number(result.takingAmount);
+    let status = String(result.status);
+    // Mercados de esporte têm atraso de matching: a ordem volta "delayed" com 0 executado e só casa uns segundos depois.
+    // Antes a mesa tratava isso como "nada executado". Agora esperamos o resultado real da ordem.
+    if (/^delayed$/i.test(status) && result.orderId) {
+      const fin = await waitDelayed(String(result.orderId), r, t0);
+      if (fin) ({ making, taking, status } = fin);
+      ms = +(performance.now() - t0).toFixed(1);
+    }
     const filledShares = r.side === "BUY" ? taking : making;
     const spent = r.side === "BUY" ? making : taking;
     log.info(
-      `ORDEM ${r.side} ${result.status} ${filledShares.toFixed(2)} sh por $${spent.toFixed(2)} em ${ms}ms [${timings
+      `ORDEM ${r.side} ${status} ${filledShares.toFixed(2)} sh por $${spent.toFixed(2)} em ${ms}ms [${timings
         .map((t) => `${t.path} ${t.ms}ms`)
         .join(", ")}]`,
     );
@@ -175,7 +229,7 @@ async function execute(r: OrderRequest): Promise<OrderResult> {
       clientId: r.clientId,
       ok: true,
       orderId: String(result.orderId),
-      status: String(result.status),
+      status,
       filledShares,
       spent,
       avgPrice: filledShares > 0 ? spent / filledShares : undefined,

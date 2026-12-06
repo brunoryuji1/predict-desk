@@ -225,6 +225,7 @@ export type SaleQuote = {
 };
 
 /** Cotação de venda de `shares` no book ao vivo (não envia nada). Com `track`, reage a cada mudança do book. */
+const CASHOUT_ROOM = 0.15;
 export function quoteSale(assetId: string, shares: number, tick = 0.01, track = false): SaleQuote | null {
   const book = track ? useBook(assetId) : untrack(() => useBook(assetId));
   if (!book.ready || !(shares > 0)) return null;
@@ -234,7 +235,10 @@ export function quoteSale(assetId: string, shares: number, tick = 0.01, track = 
   const filled = shares - s.unfilled;
   const worst = s.worst ?? bid;
   const decimals = Math.max(0, Math.round(-Math.log10(tick)));
-  const limitPrice = Number(Math.max(tick, worst - prefs.slippageTicks * tick).toFixed(decimals));
+  // Cashout vende no preço que houver: a folga cobre o atraso de matching dos mercados de esporte
+  // (o book anda nesses segundos). Só barra um desastre num book vazio: nunca abaixo de 85% do pior nível.
+  const room = Math.max(prefs.slippageTicks * tick, worst * CASHOUT_ROOM);
+  const limitPrice = Number(Math.max(tick, Math.floor((worst - room) / tick + 1e-9) * tick).toFixed(decimals));
   return { shares, filled, usd: s.usd, avg: filled > 0 ? s.usd / filled : null, worst, bid, limitPrice };
 }
 
@@ -296,7 +300,7 @@ const MAX_ROUNDS = 8; // FAK que executou só parte: tenta o resto mais algumas 
 /**
  * Cashout com cotação ao vivo no modal: vende `shares` a mercado com preço mínimo (pior nível − slippage).
  * O preço mínimo é o da cotação no instante do clique em confirmar, igual ao que está na tela.
- * Se o book só absorver parte, tenta o restante (mesmo preço mínimo) e mostra vendido / falta ao lado do botão.
+ * Se o book só absorver parte, tenta o restante seguindo o book (cotação nova a cada tentativa) e mostra vendido / falta ao lado do botão.
  */
 async function sellWithQuote(o: {
   key: string;
@@ -367,11 +371,11 @@ async function sellWithQuote(o: {
               { k: "Pago por estas shares (com taxa)", v: `$${fUsd(o.cost)}` },
               { k: "P/L estimado", v: fSigned(pl), tone: pl >= 0 ? "pos" : "neg" },
               { k: "Pior nível usado", v: q.worst != null ? fCents(q.worst) : "—" },
-              { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: `Pior nível − ${prefs.slippageTicks} tick(s) de slippage` },
+              { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: "Vende no que houver: até 15% abaixo do pior nível do book agora (cobre o atraso de matching dos mercados de esporte)" },
               { k: "Tipo", v: fType() },
             ],
             warn:
-              [note, short ? `O book só absorve ${fUsd(q.filled)} de ${fUsd(o.shares)} shares agora; o resto é tentado de novo, nunca abaixo do preço mínimo.` : ""]
+              [note, short ? `O book só absorve ${fUsd(q.filled)} de ${fUsd(o.shares)} shares agora; o resto é tentado de novo no preço que houver.` : ""]
                 .filter(Boolean)
                 .join(" ") || undefined,
             confirm: `Confirmar cashout · $${fUsd(q.usd)}`,
@@ -388,7 +392,7 @@ async function sellWithQuote(o: {
       off();
     }
 
-    const limitPrice = q.limitPrice;
+    let limitPrice = q.limitPrice;
     const t0 = performance.now();
     const T = () => `${((performance.now() - t0) / 1000).toFixed(1)}s`;
 
@@ -421,12 +425,13 @@ async function sellWithQuote(o: {
         const left = Math.floor((o.shares - sold) * 100 + 1e-9) / 100;
         if (left < 0.01) break;
         if (round > 0) {
-          // Só tenta de novo se ainda houver comprador no preço mínimo confirmado.
-          await sleep(350);
-          const bid = bestBid(untrack(() => useBook(o.assetId)));
-          if (bid == null || bid < limitPrice) {
-            steps.push(`${T()} sem comprador ≥ ${fCents(limitPrice)}: para`);
-            stoppedBy = "sem comprador no preço mínimo";
+          await sleep(250);
+          // Segue o book: cada nova tentativa usa o preço que houver agora (com a mesma folga).
+          const nq = quoteSale(o.assetId, left, o.tick);
+          if (nq) limitPrice = nq.limitPrice;
+          if (!nq) {
+            steps.push(`${T()} sem comprador no book: para`);
+            stoppedBy = "sem comprador no book";
             break;
           }
         }
@@ -442,8 +447,9 @@ async function sellWithQuote(o: {
         const f = r.filledShares ?? 0;
         steps.push(`${T()} executou ${fUsd(f)} sh por $${fUsd(r.spent ?? 0)} (${r.status ?? ""}, servidor ${Math.round(r.ms)} ms)`);
         if (f <= 0) {
-          stoppedBy = "sem comprador no preço mínimo";
-          break;
+          // Nada casou (o book andou durante o envio): tenta de novo no preço atual.
+          stoppedBy = "o book não absorveu";
+          continue;
         }
         sold += f;
         usd += r.spent ?? 0;
@@ -522,7 +528,7 @@ async function sellWithQuote(o: {
       toast("err", `Cashout ${o.outcome} falhou`, `${lastErr} · ${total} ms`, 10000);
       fin("error", "Falhou", 15_000);
     } else {
-      toast("info", `Cashout ${o.outcome}: nada executado`, `${last?.status ?? ""} Sem comprador no preço mínimo · ${total} ms`, 8000);
+      toast("info", `Cashout ${o.outcome}: nada executado`, `${last?.status ?? ""} O book não absorveu a venda em ${MAX_ROUNDS} tentativas · ${total} ms`, 8000);
       fin("error", "Nada vendido", 12_000);
     }
   } catch (err) {
