@@ -225,7 +225,7 @@ export type SaleQuote = {
 };
 
 /** Cotação de venda de `shares` no book ao vivo (não envia nada). Com `track`, reage a cada mudança do book. */
-const CASHOUT_ROOM = 0.15;
+const CASHOUT_ROOM = 0.2; // pedido do Bruno: vende até 20% abaixo do preço mostrado na tela (melhor bid)
 export function quoteSale(assetId: string, shares: number, tick = 0.01, track = false): SaleQuote | null {
   const book = track ? useBook(assetId) : untrack(() => useBook(assetId));
   if (!book.ready || !(shares > 0)) return null;
@@ -235,10 +235,9 @@ export function quoteSale(assetId: string, shares: number, tick = 0.01, track = 
   const filled = shares - s.unfilled;
   const worst = s.worst ?? bid;
   const decimals = Math.max(0, Math.round(-Math.log10(tick)));
-  // Cashout vende no preço que houver: a folga cobre o atraso de matching dos mercados de esporte
-  // (o book anda nesses segundos). Só barra um desastre num book vazio: nunca abaixo de 85% do pior nível.
-  const room = Math.max(prefs.slippageTicks * tick, worst * CASHOUT_ROOM);
-  const limitPrice = Number(Math.max(tick, Math.floor((worst - room) / tick + 1e-9) * tick).toFixed(decimals));
+  // Cashout vende no preço que houver, até 20% abaixo do preço mostrado (melhor bid).
+  // A folga cobre o atraso de matching dos mercados de esporte (o book anda nesses segundos).
+  const limitPrice = Number(Math.max(tick, Math.floor((bid * (1 - CASHOUT_ROOM)) / tick + 1e-9) * tick).toFixed(decimals));
   return { shares, filled, usd: s.usd, avg: filled > 0 ? s.usd / filled : null, worst, bid, limitPrice };
 }
 
@@ -371,7 +370,7 @@ async function sellWithQuote(o: {
               { k: "Pago por estas shares (com taxa)", v: `$${fUsd(o.cost)}` },
               { k: "P/L estimado", v: fSigned(pl), tone: pl >= 0 ? "pos" : "neg" },
               { k: "Pior nível usado", v: q.worst != null ? fCents(q.worst) : "—" },
-              { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: "Vende no que houver: até 15% abaixo do pior nível do book agora (cobre o atraso de matching dos mercados de esporte)" },
+              { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: "Vende no que houver: até 20% abaixo do preço mostrado (melhor bid agora)" },
               { k: "Tipo", v: fType() },
             ],
             warn:
