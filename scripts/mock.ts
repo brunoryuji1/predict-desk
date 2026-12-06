@@ -27,6 +27,9 @@ const account = {
   cash: 162.53, portfolio: 20.76, updatedAt: Date.now(),
   positions: [
     { assetId: "111", conditionId: "0xc1", title: "Aurora vs PlayTime", outcome: "Aurora", size: 15.87, avgPrice: 0.63, cost: 10, currentPrice: 0.84, value: 13.3, pnl: 3.3, redeemable: false },
+    { assetId: "333", conditionId: "0xc2", title: "Dota 2: Aurora vs PlayTime - Game 2 Winner", outcome: "Aurora", size: 21.82, avgPrice: 0.458, cost: 10.05, currentPrice: 0.55, value: 12, pnl: 1.95, redeemable: false },
+    // Mapa já fechado (fora do catálogo): rótulo e adversário saem do título.
+    { assetId: "777", conditionId: "0xc9", title: "Dota 2: Team Liquid vs Team Yandex - Game 1 Winner", outcome: "Team Liquid", size: 110.51, avgPrice: 0.362, cost: 40.05, currentPrice: 0.0006, value: 0.06, pnl: -39.99, redeemable: false },
   ],
 };
 // Entradas demo: uma ordem limite executada em 2 partes (vira 1 linha) e uma compra a mercado.
@@ -36,7 +39,7 @@ const ent = (id: string, shares: number, price: number, t: number, orderId?: str
   side: "BUY", shares, price, cost: shares * price, txHash: id, source: "activity", orderId,
 });
 const demoEntries = [ent("t3:111:4.2", 9.54, 0.44, 60e3, "O1"), ent("t2:111:5.8", 13.18, 0.44, 120e3, "O1"), ent("t1:111:6.33", 6.33, 0.63, 300e3, "O0")];
-const mid: Record<string, number> = { "111": 0.84, "222": 0.161, "333": 0.55, "444": 0.46, "555": 0.5, "666": 0.51 };
+const mid: Record<string, number> = { "111": 0.84, "222": 0.161, "333": 0.55, "444": 0.46, "555": 0.5, "666": 0.51, "777": 0.001 };
 function book(id: string) {
   const m = mid[id] ?? 0.5;
   const lv = (k: number, s: number) => ({ price: (m + s * k * 0.001).toFixed(3), size: String(Math.round(50 + Math.random() * 1200)) });

@@ -119,14 +119,12 @@ export function App() {
       </div>
       <Show when={showPositions()}>
         <div class="drawer">
-          <div class="drawer-head">
-            <b>Todas as posições</b>
-            <button class="icon icon-close" onClick={() => setShowPositions(false)} title="Fechar (P)" aria-label="Fechar posições"><Icon name="close" /></button>
-          </div>
-          <Positions onAdded={() => setShowPositions(false)} />
-          <Show when={!account.positions.length}>
-            <div class="muted pad">Nenhuma posição aberta.</div>
-          </Show>
+          <Positions
+            onAdded={() => setShowPositions(false)}
+            actions={
+              <button class="icon icon-close" onClick={() => setShowPositions(false)} title="Fechar (P)" aria-label="Fechar posições"><Icon name="close" /></button>
+            }
+          />
         </div>
       </Show>
       <ConfirmHost />

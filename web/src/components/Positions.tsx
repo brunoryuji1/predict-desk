@@ -1,27 +1,62 @@
-import { createMemo, createResource, For, Show } from "solid-js";
-import { account, api, entriesVersion, events, type DeskPosition } from "../api";
+// "Todas as posições": uma linha por posição (odd média, custo e a ganhar somados), no mesmo visual e colunas das Entradas da mesa
+// (Mercado / time | Odds | Custo | A ganhar | Atual / P&L | Cashout), para planilhar por print sem reorganizar nada.
+import { createEffect, createMemo, createResource, For, on, onCleanup, Show, type JSX } from "solid-js";
+import { account, api, entriesVersion, events, type DeskEvent, type DeskMarket, type DeskPosition } from "../api";
 import { MAX_PANELS, openPanel, prefs } from "../state";
-import { openEntries } from "../openEntries";
+import { openEntries, StableOrder } from "../openEntries";
 import { Icon } from "./Icon";
-import { bestBid, simulateSell, useBook } from "../marketWs";
-import { fOdd, fSigned, fUsd } from "../format";
+import { bestBid, subscribe, useBook } from "../marketWs";
+import { fCents, fOdd, fUsd } from "../format";
 import { cashout, cashoutLocked, cashouts } from "../trade";
+import { buttonText, CashoutStatus, opponentOf, SideCell } from "./Entries";
+import { parseTitle } from "../titles";
+import "./entries.css";
+
+type EntryInfo = { fee: number; first: number; count: number };
 
 /**
- * Taxa de taker ainda "dentro" de cada posição (assetId → USD), pela mesma regra das entradas:
- * compras do histórico menos as vendas (FIFO). A data-api soma a taxa ao custo da posição.
+ * Por posição (assetId), a partir das entradas ainda em carteira (mesma regra do rodapé da mesa):
+ * taxa de taker ainda "dentro" (a data-api soma a taxa ao custo), data da primeira compra e quantas entradas compõem a média.
  */
-function useFees(conditionIds: () => string[]) {
+function useEntryInfo(conditionIds: () => string[]) {
   const key = () => [...new Set(conditionIds())].sort().join(",") + "|" + entriesVersion();
-  const [fees] = createResource(key, async (k) => {
+  const [info] = createResource(key, async (k) => {
     const ids = k.split("|")[0].split(",").filter(Boolean);
-    const out: Record<string, number> = {};
+    const out: Record<string, EntryInfo> = {};
     for (let i = 0; i < ids.length; i += 60) {
-      for (const e of openEntries(await api.entries(ids.slice(i, i + 60)))) out[e.assetId] = (out[e.assetId] ?? 0) + (e.fee ?? 0);
+      for (const e of openEntries(await api.entries(ids.slice(i, i + 60)))) {
+        const o = (out[e.assetId] ??= { fee: 0, first: Infinity, count: 0 });
+        o.fee += e.fee ?? 0;
+        o.first = Math.min(o.first, e.time);
+        o.count++;
+      }
     }
     return out;
   });
-  return (assetId: string) => fees.latest?.[assetId] ?? 0;
+  return (assetId: string): EntryInfo | undefined => info.latest?.[assetId];
+}
+
+/** Partida e mercado da posição no catálogo da mesa (se a partida ainda estiver listada). */
+function findMarket(conditionId: string): { ev: DeskEvent; m: DeskMarket } | null {
+  for (const ev of events) {
+    const m = ev.markets.find((x) => x.conditionId === conditionId);
+    if (m) return { ev, m };
+  }
+  return null;
+}
+
+/** Rótulo do mercado e "vs adversário" no formato das Entradas. */
+function describe(p: DeskPosition): { label: string; opp: string } {
+  const f = findMarket(p.conditionId);
+  if (f) {
+    const opp = opponentOf(f.ev, f.m, p.outcome);
+    const t = f.ev.teams;
+    return { label: f.m.group, opp: opp ? `vs ${opp}` : t.length >= 2 ? `${t[0].name} x ${t[1].name}` : "" };
+  }
+  const { label, teams } = parseTitle(p.title);
+  const norm = (s: string) => s.trim().toLowerCase();
+  const i = teams.findIndex((t) => norm(t) === norm(p.outcome));
+  return { label, opp: i >= 0 ? `vs ${teams[1 - i]}` : teams.length === 2 ? `${teams[0]} x ${teams[1]}` : "" };
 }
 
 /** Destaca a mesa da partida (rola até ela e pisca a borda). */
@@ -39,11 +74,8 @@ export function focusPanel(eventId: string) {
 /** Botão "+": coloca a partida da posição na mesa (no mercado da posição) ou, se já estiver, foca a mesa existente. */
 function AddToDesk(props: { p: DeskPosition; onAdded?: () => void }) {
   const found = createMemo(() => {
-    for (const e of events) {
-      const m = e.markets.find((x) => x.conditionId === props.p.conditionId);
-      if (m) return { eventId: e.id, marketId: m.id };
-    }
-    return null;
+    const f = findMarket(props.p.conditionId);
+    return f ? { eventId: f.ev.id, marketId: f.m.id } : null;
   });
   const onDesk = () => !!found() && prefs.desk.some((d) => d.eventId === found()!.eventId);
   const title = () =>
@@ -74,90 +106,124 @@ function AddToDesk(props: { p: DeskPosition; onAdded?: () => void }) {
   );
 }
 
-function Row(props: { p: DeskPosition; tick: number; live: boolean; fee: number; onAdded?: () => void }) {
-  // Valor de cashout ao vivo: simula a venda no book real (quando o book está aberto na mesa).
-  const live = createMemo(() => {
-    if (!props.live) return null;
-    const b = useBook(props.p.assetId);
-    if (!b.ready) return null;
-    const s = simulateSell(b, props.p.size);
-    return { usd: s.usd, bid: bestBid(b), short: s.unfilled > 1e-6 };
-  });
-  const value = () => live()?.usd ?? props.p.value;
-  const pnl = () => value() - props.p.cost; // custo da data-api = aposta + taxa (o que saiu da carteira)
-  // Mesma regra das entradas: Custo mostrado = aposta − taxa (aposta = custo da data-api − taxa).
-  const fee = () => (props.fee > 0.005 ? props.fee : 0);
-  const stake = () => props.p.cost - fee();
-  const net = () => stake() - fee();
-  const isBusy = () => cashoutLocked(`sell:${props.p.assetId}`, props.p.assetId);
-  const prog = () => cashouts()[`sell:${props.p.assetId}`];
+/** Números de uma posição, iguais aos das Entradas: Custo = aposta − taxa; Atual = shares × melhor bid; P&L sobre o que saiu da carteira. */
+function figures(p: DeskPosition, info: EntryInfo | undefined) {
+  const fee = info && info.fee > 0.005 ? info.fee : 0;
+  const stake = p.cost - fee; // custo da data-api = aposta + taxa
+  const b = useBook(p.assetId);
+  const bid = b.ready ? bestBid(b) : null;
+  const value = bid != null ? p.size * bid : p.value;
+  return { fee, stake, net: stake - fee, bid, value, pnl: value - p.cost };
+}
+
+function Row(props: { p: DeskPosition; info: EntryInfo | undefined; onAdded?: () => void }) {
+  const f = createMemo(() => figures(props.p, props.info));
+  const d = createMemo(() => describe(props.p));
+  const tick = () => findMarket(props.p.conditionId)?.m.tickSize ?? 0.01;
+  const key = () => `sell:${props.p.assetId}`;
+  const isBusy = () => cashoutLocked(key(), props.p.assetId);
+  const prog = () => cashouts()[key()];
+  const tone = () => (f().pnl >= 0 ? "pos" : "neg");
+  const n = () => props.info?.count ?? 0;
   return (
     <tr>
-      <Show when={!props.live}>
-        <td class="pos-add-cell">
-          <AddToDesk p={props.p} onAdded={props.onAdded} />
-        </td>
-      </Show>
-      <td>
-        <div class="ellipsis strong">{props.p.outcome}</div>
-        <div class="ellipsis muted small" title={props.p.title}>{props.p.title}</div>
+      <td class="pos-add-cell">
+        <AddToDesk p={props.p} onAdded={props.onAdded} />
       </td>
-      <td>{fOdd(props.p.avgPrice)}</td>
+      <SideCell label={d().label} title={props.p.title} outcome={props.p.outcome} opp={d().opp} time={props.info ? props.info.first : null} />
+      <td title={`Odd média${n() > 1 ? ` de ${n()} entradas` : ""} · ${fCents(props.p.avgPrice)}`}>{fOdd(props.p.avgPrice)}</td>
       <td
         title={
-          fee() > 0
-            ? `Aposta $${fUsd(stake())} − taxa $${fUsd(fee())} = $${fUsd(net())} líquido. Debitado da carteira: $${fUsd(props.p.cost)} (o P&L usa esse valor).`
+          f().fee > 0
+            ? `Aposta $${fUsd(f().stake)} − taxa $${fUsd(f().fee)} = $${fUsd(f().net)} líquido. Debitado da carteira: $${fUsd(props.p.cost)} (o P&L usa esse valor).`
             : `Apostado $${fUsd(props.p.cost)} (sem taxa)`
         }
       >
-        ${fUsd(net())}
+        $ {fUsd(f().net)}
       </td>
-      <td>${fUsd(props.p.size)}</td>
-      <td>
-        <div>${fUsd(value())}{live()?.short ? "*" : ""}</div>
-        <div class={pnl() >= 0 ? "pos small" : "neg small"}>{fSigned(pnl())}</div>
+      <td>$ {fUsd(props.p.size)}</td>
+      <td class="ent-now" title={f().bid != null ? `Preço atual ${fCents(f().bid!)} (melhor bid)` : `Preço atual ${fCents(props.p.currentPrice)} (preço da conta)`}>
+        <div class={tone()}>
+          $ {fUsd(f().value)}
+          {f().bid == null ? "*" : ""}
+        </div>
+        <div class={`ent-pl ${tone()}`}>$ {f().pnl < 0 ? "-" : "+"}{fUsd(Math.abs(f().pnl))}</div>
       </td>
-      <td>
-        <button class="btn" disabled={isBusy() || props.p.redeemable} onClick={() => cashout(props.p, props.tick)}>
-          {props.p.redeemable ? "Resgatar" : prog()?.phase === "selling" ? `${fUsd(prog()!.sold)}/${fUsd(prog()!.total)}` : isBusy() ? "…" : "Cashout"}
+      <td class="ent-co">
+        <button
+          class="btn ent-btn"
+          classList={{ running: isBusy() }}
+          disabled={isBusy() || props.p.redeemable}
+          title={props.p.redeemable ? "Mercado resolvido: resgate na Polymarket" : "Cotar e vender a posição inteira"}
+          onClick={() => cashout(props.p, tick())}
+        >
+          {props.p.redeemable ? "Resgatar" : buttonText(prog(), isBusy())}
         </button>
+        <Show when={prog()}>{(p) => <CashoutStatus p={p()} />}</Show>
       </td>
     </tr>
   );
 }
 
-/** Posições. Se `conditionIds` vier, filtra para a partida do painel (book ao vivo). */
-export function Positions(props: { conditionIds?: string[]; tick?: number; title?: string; onAdded?: () => void }) {
-  const list = createMemo(() => {
-    const ids = props.conditionIds;
-    return ids ? account.positions.filter((p) => ids.includes(p.conditionId)) : account.positions;
+const order = new StableOrder(); // lugar fixo de cada linha (sobrevive a fechar/abrir a tela)
+
+/** Todas as posições da conta, agregadas por lado, no visual das Entradas. */
+export function Positions(props: { onAdded?: () => void; actions?: JSX.Element }) {
+  const info = useEntryInfo(() => account.positions.map((p) => p.conditionId));
+  const list = createMemo(() => order.sort(account.positions, (p) => p.assetId, (p) => info(p.assetId)?.first ?? p.lastAt ?? 0));
+
+  // Books ao vivo das posições enquanto a tela está aberta: Atual / P&L usa o melhor bid, como nas Entradas.
+  const assetKey = createMemo(() => [...new Set(account.positions.map((p) => p.assetId))].sort().join(","));
+  createEffect(
+    on(assetKey, (k) => {
+      if (!k) return;
+      onCleanup(subscribe(k.split(",")));
+    }),
+  );
+
+  const totals = createMemo(() => {
+    let cost = 0, win = 0, value = 0, paid = 0;
+    for (const p of list()) {
+      const f = figures(p, info(p.assetId));
+      cost += f.net;
+      win += p.size;
+      value += f.value;
+      paid += p.cost;
+    }
+    return { cost, win, pnl: value - paid };
   });
-  const feeOf = useFees(() => list().map((p) => p.conditionId));
+
   return (
-    <Show when={list().length}>
-      <div class="positions">
-        <Show when={props.title}>
-          <div class="section-title">{props.title}</div>
+    <div class="entries pos-all">
+      <div class="ent-head">
+        <span class="section-title">Todas as posições</span>
+        <Show when={list().length}>
+          <span class="muted">
+            {list().length} · custo ${fUsd(totals().cost)} · a ganhar ${fUsd(totals().win)} ·{" "}
+            <span class={totals().pnl >= 0 ? "pos" : "neg"}>P&amp;L {totals().pnl < 0 ? "-" : "+"}${fUsd(Math.abs(totals().pnl))}</span>
+          </span>
         </Show>
-        <table>
+        <span class="grow" />
+        {props.actions}
+      </div>
+      <Show when={list().length} fallback={<div class="ent-empty muted">Nenhuma posição aberta.</div>}>
+        <table class="ent-table">
           <thead>
             <tr>
-              <Show when={!props.conditionIds}>
-                <th />
-              </Show>
-              <th>Mercado / lado</th>
-              <th>Odd</th>
+              <th />
+              <th>Mercado / time</th>
+              <th>Odds</th>
               <th>Custo</th>
               <th>A ganhar</th>
-              <th>Atual / P&L</th>
+              <th>Atual / P&amp;L</th>
               <th />
             </tr>
           </thead>
           <tbody>
-            <For each={list()}>{(p) => <Row p={p} tick={props.tick ?? 0.01} live={!!props.conditionIds} fee={feeOf(p.assetId)} onAdded={props.onAdded} />}</For>
+            <For each={list()}>{(p) => <Row p={p} info={info(p.assetId)} onAdded={props.onAdded} />}</For>
           </tbody>
         </table>
-      </div>
-    </Show>
+      </Show>
+    </div>
   );
 }
