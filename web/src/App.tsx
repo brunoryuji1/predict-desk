@@ -7,6 +7,7 @@ import { fUsd } from "./format";
 import { Sidebar } from "./components/Sidebar";
 import { Panel } from "./components/Panel";
 import { Positions } from "./components/Positions";
+import { HistoryView } from "./components/History";
 import { ConfirmHost } from "./components/Confirm";
 
 function Health() {
@@ -40,14 +41,18 @@ function Health() {
 }
 
 export function App() {
-  const [showPositions, setShowPositions] = createSignal(false);
+  const [drawer, setDrawer] = createSignal<"positions" | "history" | null>(null);
+  const showPositions = () => drawer() === "positions";
+  const showHistory = () => drawer() === "history";
+  const toggle = (d: "positions" | "history") => setDrawer((v) => (v === d ? null : d));
+  const setShowPositions = (v: boolean | ((v: boolean) => boolean)) => (typeof v === "function" ? toggle("positions") : setDrawer(v ? "positions" : null));
 
   const setMenu = (v: boolean) => {
     setPrefs("menuOpen", v);
     persist();
   };
 
-  // Atalhos: 1–5 = preset de stake da mesa sob o mouse. M abre/fecha o menu de partidas. P abre as posições. Esc fecha gavetas.
+  // Atalhos: 1–5 = preset de stake da mesa sob o mouse. M abre/fecha o menu de partidas. P abre as posições, H o histórico. Esc fecha gavetas.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
@@ -60,7 +65,8 @@ export function App() {
         setShowPositions(false);
         setMenu(false);
       }
-      if (e.key.toLowerCase() === "p") setShowPositions((v) => !v);
+      if (e.key.toLowerCase() === "p") toggle("positions");
+      if (e.key.toLowerCase() === "h") toggle("history");
       if (e.key.toLowerCase() === "m") setMenu(!prefs.menuOpen);
     };
     addEventListener("keydown", onKey);
@@ -96,6 +102,9 @@ export function App() {
           <button class="btn btn-positions" classList={{ active: showPositions() }} onClick={() => setShowPositions((v) => !v)} title="Posições abertas (atalho: P)">
             Posições <span class="count">{account.positions.length}</span>
           </button>
+          <button class="btn btn-positions" classList={{ active: showHistory() }} onClick={() => toggle("history")} title="Histórico por dia (atalho: H)">
+            Histórico
+          </button>
         </div>
         <Health />
       </header>
@@ -119,14 +128,21 @@ export function App() {
       </div>
       <Show when={showPositions()}>
         <div class="drawer">
-          <div class="drawer-head">
-            <b>Todas as posições</b>
-            <button class="icon icon-close" onClick={() => setShowPositions(false)} title="Fechar (P)" aria-label="Fechar posições"><Icon name="close" /></button>
-          </div>
-          <Positions onAdded={() => setShowPositions(false)} />
-          <Show when={!account.positions.length}>
-            <div class="muted pad">Nenhuma posição aberta.</div>
-          </Show>
+          <Positions
+            onAdded={() => setShowPositions(false)}
+            actions={
+              <button class="icon icon-close" onClick={() => setShowPositions(false)} title="Fechar (P)" aria-label="Fechar posições"><Icon name="close" /></button>
+            }
+          />
+        </div>
+      </Show>
+      <Show when={showHistory()}>
+        <div class="drawer drawer-wide">
+          <HistoryView
+            actions={
+              <button class="icon icon-close" onClick={() => setDrawer(null)} title="Fechar (H)" aria-label="Fechar histórico"><Icon name="close" /></button>
+            }
+          />
         </div>
       </Show>
       <ConfirmHost />

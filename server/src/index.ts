@@ -13,6 +13,7 @@ import { placeOrder, startWarmLoop, tokenBalance, warmMarket, type OrderRequest 
 import { onUserEvent, startUserStream, userStreamUp } from "./userStream";
 import { cancel, getOpenOrders, onOpenOrdersChanged, startOpenOrdersLoop } from "./openOrders";
 import { getEntries, invalidateEntries } from "./trades";
+import { getHistory, invalidateHistory } from "./history";
 
 // ---------- token local ----------
 mkdirSync(config.secretsDir, { recursive: true });
@@ -68,6 +69,7 @@ onUserEvent((e: any) => {
   if ((e?.type ?? e?.event_type) !== "trade") return;
   const hint = () => {
     invalidateEntries();
+    invalidateHistory();
     broadcast("entries-changed", { at: Date.now() });
   };
   hint();
@@ -134,6 +136,7 @@ const server = Bun.serve<WsData>({
         const side = sideParam === "ALL" || sideParam === "SELL" ? sideParam : "BUY";
         return json(await getEntries(ids, { side }));
       }
+      if (p === "/api/history") return json(await getHistory(Number(url.searchParams.get("days") ?? 30) || 30));
       if (p === "/api/balance") {
         const id = url.searchParams.get("assetId");
         if (!id) return json({ error: "assetId obrigatório" }, 400);

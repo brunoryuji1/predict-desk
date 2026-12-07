@@ -27,6 +27,9 @@ const account = {
   cash: 162.53, portfolio: 20.76, updatedAt: Date.now(),
   positions: [
     { assetId: "111", conditionId: "0xc1", title: "Aurora vs PlayTime", outcome: "Aurora", size: 15.87, avgPrice: 0.63, cost: 10, currentPrice: 0.84, value: 13.3, pnl: 3.3, redeemable: false },
+    { assetId: "333", conditionId: "0xc2", title: "Dota 2: Aurora vs PlayTime - Game 2 Winner", outcome: "Aurora", size: 21.82, avgPrice: 0.458, cost: 10.05, currentPrice: 0.55, value: 12, pnl: 1.95, redeemable: false },
+    // Mapa já fechado (fora do catálogo): rótulo e adversário saem do título.
+    { assetId: "777", conditionId: "0xc9", title: "Dota 2: Team Liquid vs Team Yandex - Game 1 Winner", outcome: "Team Liquid", size: 110.51, avgPrice: 0.362, cost: 40.05, currentPrice: 0.0006, value: 0.06, pnl: -39.99, redeemable: false },
   ],
 };
 // Entradas demo: uma ordem limite executada em 2 partes (vira 1 linha) e uma compra a mercado.
@@ -36,7 +39,26 @@ const ent = (id: string, shares: number, price: number, t: number, orderId?: str
   side: "BUY", shares, price, cost: shares * price, txHash: id, source: "activity", orderId,
 });
 const demoEntries = [ent("t3:111:4.2", 9.54, 0.44, 60e3, "O1"), ent("t2:111:5.8", 13.18, 0.44, 120e3, "O1"), ent("t1:111:6.33", 6.33, 0.63, 300e3, "O0")];
-const mid: Record<string, number> = { "111": 0.84, "222": 0.161, "333": 0.55, "444": 0.46, "555": 0.5, "666": 0.51 };
+// Histórico demo: 3 dias com mapa ganho (resgatado), mapa perdido, cashout e posições ainda abertas.
+function demoHistory() {
+  const D = 86_400_000;
+  const tr = (assetId: string, conditionId: string, outcome: string, title: string, shares: number, price: number, ago: number, side = "BUY") =>
+    ({ time: now - ago, conditionId, assetId, outcome, title, side, shares, price, cost: shares * price, fee: side === "BUY" ? +(shares * price * 0.01).toFixed(2) : 0 });
+  const nv = "Dota 2: Natus Vincere vs Xtreme Gaming - Game 2 Winner", tl = "Dota 2: Team Liquid vs Team Yandex - Game 1 Winner", ts = "Dota 2: Tundra vs Falcons (BO3) - DreamLeague";
+  return {
+    since: now - 30 * D, truncated: false,
+    trades: [
+      tr("111", "0xc1", "Aurora", "Dota 2: Aurora vs PlayTime (BO3) - DreamLeague", 15.87, 0.63, 300e3),
+      tr("333", "0xc2", "Aurora", "Dota 2: Aurora vs PlayTime - Game 2 Winner", 21.82, 0.458, 200e3),
+      ...[0.89, 1.67, 7.44, 10, 10, 10].map((c, i) => tr("777", "0xc9", "Team Liquid", tl, c / 0.36, 0.36, D + i * 600e3)),
+      tr("801", "0xd1", "Natus Vincere", nv, 120 / 0.485, 0.485, D + 9e6), tr("802", "0xd1", "Xtreme Gaming", nv, 25.64, 0.39, D + 9.5e6),
+      tr("901", "0xe1", "Tundra", ts, 30, 0.6, 2 * D), tr("901", "0xe1", "Tundra", ts, 18, 0.55, 2 * D + 3e5), tr("902", "0xe2", "Falcons", ts, 40, 0.4, 2 * D + 6e5),
+      tr("902", "0xe2", "Falcons", ts, 40, 0.52, 2 * D - 4e6, "SELL"),
+    ],
+    redeems: [{ time: now - D / 2, conditionId: "0xd1", outcome: "Natus Vincere", amount: 247.42 }, { time: now - D, conditionId: "0xe1", outcome: "Tundra", amount: 48 }],
+  };
+}
+const mid: Record<string, number> = { "111": 0.84, "222": 0.161, "333": 0.55, "444": 0.46, "555": 0.5, "666": 0.51, "777": 0.001 };
 function book(id: string) {
   const m = mid[id] ?? 0.5;
   const lv = (k: number, s: number) => ({ price: (m + s * k * 0.001).toFixed(3), size: String(Math.round(50 + Math.random() * 1200)) });
@@ -58,6 +80,7 @@ Bun.serve<{ kind: string; ids: Set<string> }>({
         [u.searchParams.get("conditionId") === "0xc1" ? "222" : "444"]: [1, 2, 3].map((i) => ({ wallet: "0x" + i, name: `0xF2${i}A19b`, amount: 15000 / i, avgPrice: 0.2, value: 3000 / i, pnl: 400000 / i })),
       });
     if (u.pathname === "/api/entries") return Response.json(demoEntries);
+    if (u.pathname === "/api/history") return Response.json(demoHistory());
     if (u.pathname === "/api/balance") return Response.json({ shares: +demoBalance.toFixed(6) });
     if (u.pathname === "/api/order") {
       // Venda demo: o book absorve no máximo 5 shares por vez (mostra o progresso vendido / falta).

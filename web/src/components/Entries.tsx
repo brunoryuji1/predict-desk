@@ -30,7 +30,7 @@ function marketOf(ev: DeskEvent, conditionId: string): DeskMarket | undefined {
 
 /** Data de Lisboa com ano: "03/12/2026". */
 const lisDate = new Intl.DateTimeFormat("pt-PT", { timeZone: "Europe/Lisbon", day: "2-digit", month: "2-digit", year: "numeric" });
-const fWhen = (t: number) => lisDate.format(new Date(t));
+export const fWhen = (t: number) => lisDate.format(new Date(t));
 
 /** createdAt da CLOB: epoch em segundos/ms (string) ou ISO. */
 function orderTime(c: string | number | null | undefined): number | null {
@@ -42,7 +42,7 @@ function orderTime(c: string | number | null | undefined): number | null {
 }
 
 /** Adversário do lado comprado: o outro time da partida (vale também para handicap/totais quando o lado é um time). */
-function opponentOf(ev: DeskEvent, m: DeskMarket | undefined, outcome: string): string | null {
+export function opponentOf(ev: DeskEvent, m: DeskMarket | undefined, outcome: string): string | null {
   const norm = (s: string) => s.trim().toLowerCase();
   const teams = ev.teams.length >= 2 ? ev.teams.map((t) => t.name) : (m?.outcomes ?? []);
   const i = teams.findIndex((t) => norm(t) === norm(outcome));
@@ -50,24 +50,37 @@ function opponentOf(ev: DeskEvent, m: DeskMarket | undefined, outcome: string): 
   return i >= 0 && teams.length === 2 ? teams[1 - i] : null;
 }
 
-/** Célula "Mercado / time": mercado da previsão, time, vs oponente e data. */
-function MarketCell(props: { ev: DeskEvent; m: DeskMarket | undefined; title: string; outcome: string; time?: number | null; side?: string }) {
-  const opp = () => opponentOf(props.ev, props.m, props.outcome);
-  const matchup = () => (props.ev.teams.length >= 2 ? `${props.ev.teams[0].name} x ${props.ev.teams[1].name}` : null);
+/** Célula "Mercado / time": mercado da previsão, time, vs oponente e data. Também usada em "Todas as posições". */
+export function SideCell(props: { label: string; title: string; outcome: string; opp: string; side?: string; time?: number | null }) {
   return (
     <td class="ent-side">
-      <div class="ent-mkt ellipsis" title={props.title}>{props.m?.group ?? props.title}</div>
+      <div class="ent-mkt ellipsis" title={props.title}>{props.label}</div>
       <div class="ent-team ellipsis">
         {props.outcome}
         <Show when={props.side}>
           <span class="ent-sidetag"> · {props.side}</span>
         </Show>
       </div>
-      <div class="ent-opp ellipsis">{opp() ? `vs ${opp()}` : (matchup() ?? "")}</div>
+      <div class="ent-opp ellipsis">{props.opp}</div>
       <Show when={props.time !== undefined}>
         <div class="ent-when">{props.time ? fWhen(props.time) : "—"}</div>
       </Show>
     </td>
+  );
+}
+
+function MarketCell(props: { ev: DeskEvent; m: DeskMarket | undefined; title: string; outcome: string; time?: number | null; side?: string }) {
+  const opp = () => opponentOf(props.ev, props.m, props.outcome);
+  const matchup = () => (props.ev.teams.length >= 2 ? `${props.ev.teams[0].name} x ${props.ev.teams[1].name}` : null);
+  return (
+    <SideCell
+      label={props.m?.group ?? props.title}
+      title={props.title}
+      outcome={props.outcome}
+      opp={opp() ? `vs ${opp()}` : (matchup() ?? "")}
+      side={props.side}
+      time={props.time}
+    />
   );
 }
 
@@ -133,7 +146,7 @@ function EntryRow(props: { e: DeskEntry; ev: DeskEvent }) {
   );
 }
 
-function buttonText(p: CashoutProgress | undefined, busy: boolean) {
+export function buttonText(p: CashoutProgress | undefined, busy: boolean) {
   if (p?.phase === "checking") return "Conferindo…";
   if (p?.phase === "confirm") return "Confirme…";
   if (p?.phase === "selling") return "Vendendo…";
@@ -145,7 +158,7 @@ function buttonText(p: CashoutProgress | undefined, busy: boolean) {
  * Ao lado do botão: vendido / total, quanto falta, saldo real na carteira e status na rede.
  * Passar o mouse mostra o passo a passo com o tempo de cada etapa.
  */
-function CashoutStatus(props: { p: CashoutProgress }) {
+export function CashoutStatus(props: { p: CashoutProgress }) {
   const pct = () => (props.p.total > 0 ? Math.min(100, (props.p.sold / props.p.total) * 100) : 0);
   const left = () => Math.max(0, props.p.total - props.p.sold);
   const tone = () => (props.p.phase === "done" ? "ok" : props.p.phase === "error" ? "bad" : props.p.phase === "partial" ? "warn" : "");
