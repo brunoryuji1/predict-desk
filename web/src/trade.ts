@@ -225,6 +225,7 @@ export type SaleQuote = {
 };
 
 /** Cotação de venda de `shares` no book ao vivo (não envia nada). Com `track`, reage a cada mudança do book. */
+const CASHOUT_ROOM = 0.2; // pedido do Bruno: vende até 20% abaixo do preço mostrado na tela (melhor bid)
 export function quoteSale(assetId: string, shares: number, tick = 0.01, track = false): SaleQuote | null {
   const book = track ? useBook(assetId) : untrack(() => useBook(assetId));
   if (!book.ready || !(shares > 0)) return null;
@@ -234,7 +235,9 @@ export function quoteSale(assetId: string, shares: number, tick = 0.01, track = 
   const filled = shares - s.unfilled;
   const worst = s.worst ?? bid;
   const decimals = Math.max(0, Math.round(-Math.log10(tick)));
-  const limitPrice = Number(Math.max(tick, worst - prefs.slippageTicks * tick).toFixed(decimals));
+  // Cashout vende no preço que houver, até 20% abaixo do preço mostrado (melhor bid).
+  // A folga cobre o atraso de matching dos mercados de esporte (o book anda nesses segundos).
+  const limitPrice = Number(Math.max(tick, Math.floor((bid * (1 - CASHOUT_ROOM)) / tick + 1e-9) * tick).toFixed(decimals));
   return { shares, filled, usd: s.usd, avg: filled > 0 ? s.usd / filled : null, worst, bid, limitPrice };
 }
 
@@ -296,7 +299,7 @@ const MAX_ROUNDS = 8; // FAK que executou só parte: tenta o resto mais algumas 
 /**
  * Cashout com cotação ao vivo no modal: vende `shares` a mercado com preço mínimo (pior nível − slippage).
  * O preço mínimo é o da cotação no instante do clique em confirmar, igual ao que está na tela.
- * Se o book só absorver parte, tenta o restante (mesmo preço mínimo) e mostra vendido / falta ao lado do botão.
+ * Se o book só absorver parte, tenta o restante seguindo o book (cotação nova a cada tentativa) e mostra vendido / falta ao lado do botão.
  */
 async function sellWithQuote(o: {
   key: string;
@@ -367,11 +370,11 @@ async function sellWithQuote(o: {
               { k: "Pago por estas shares (com taxa)", v: `$${fUsd(o.cost)}` },
               { k: "P/L estimado", v: fSigned(pl), tone: pl >= 0 ? "pos" : "neg" },
               { k: "Pior nível usado", v: q.worst != null ? fCents(q.worst) : "—" },
-              { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: `Pior nível − ${prefs.slippageTicks} tick(s) de slippage` },
+              { k: "Preço mínimo aceito", v: fPrice(q.limitPrice), hint: "Vende no que houver: até 20% abaixo do preço mostrado (melhor bid agora)" },
               { k: "Tipo", v: fType() },
             ],
             warn:
-              [note, short ? `O book só absorve ${fUsd(q.filled)} de ${fUsd(o.shares)} shares agora; o resto é tentado de novo, nunca abaixo do preço mínimo.` : ""]
+              [note, short ? `O book só absorve ${fUsd(q.filled)} de ${fUsd(o.shares)} shares agora; o resto é tentado de novo no preço que houver.` : ""]
                 .filter(Boolean)
                 .join(" ") || undefined,
             confirm: `Confirmar cashout · $${fUsd(q.usd)}`,
@@ -388,7 +391,8 @@ async function sellWithQuote(o: {
       off();
     }
 
-    const limitPrice = q.limitPrice;
+    let limitPrice = q.limitPrice;
+    const quoteAvg = q.avg;
     const t0 = performance.now();
     const T = () => `${((performance.now() - t0) / 1000).toFixed(1)}s`;
 
@@ -413,6 +417,18 @@ async function sellWithQuote(o: {
       push();
     });
 
+    const freshWallet = async () => {
+      try {
+        const w = await withTimeout(api.tokenBalance(o.assetId), 2_000);
+        if (wallet == null || Math.abs(w - wallet) > 1e-6) steps.push(`${T()} carteira ${fUsd(w)} sh`);
+        wallet = w;
+        push();
+        return w;
+      } catch {
+        return wallet;
+      }
+    };
+
     let lastErr: string | undefined;
     let stoppedBy: string | undefined = "limite de tentativas";
     let last: Awaited<ReturnType<typeof api.order>> | undefined;
@@ -421,35 +437,60 @@ async function sellWithQuote(o: {
         const left = Math.floor((o.shares - sold) * 100 + 1e-9) / 100;
         if (left < 0.01) break;
         if (round > 0) {
-          // Só tenta de novo se ainda houver comprador no preço mínimo confirmado.
-          await sleep(350);
-          const bid = bestBid(untrack(() => useBook(o.assetId)));
-          if (bid == null || bid < limitPrice) {
-            steps.push(`${T()} sem comprador ≥ ${fCents(limitPrice)}: para`);
-            stoppedBy = "sem comprador no preço mínimo";
+          await sleep(250);
+          // Segue o book: cada nova tentativa usa o preço que houver agora (com a mesma folga).
+          const nq = quoteSale(o.assetId, left, o.tick);
+          if (nq) limitPrice = nq.limitPrice;
+          if (!nq) {
+            steps.push(`${T()} sem comprador no book: para`);
+            stoppedBy = "sem comprador no book";
             break;
           }
         }
         steps.push(`${T()} enviando venda de ${fUsd(left)} sh`);
         push();
+        const before = sold;
         const r = await api.order({ clientId: uid(), assetId: o.assetId, side: "SELL", shares: left, limitPrice, orderType: prefs.orderType });
         last = r;
-        if (!r.ok) {
-          lastErr = r.error ?? r.code;
-          steps.push(`${T()} recusada: ${lastErr}`);
-          break;
-        }
-        const f = r.filledShares ?? 0;
-        steps.push(`${T()} executou ${fUsd(f)} sh por $${fUsd(r.spent ?? 0)} (${r.status ?? ""}, servidor ${Math.round(r.ms)} ms)`);
+        let f = r.ok ? (r.filledShares ?? 0) : 0;
+        let spent = r.ok ? (r.spent ?? 0) : 0;
+        if (r.ok) steps.push(`${T()} resposta: ${fUsd(f)} sh por $${fUsd(spent)} (${r.status ?? ""}, servidor ${Math.round(r.ms)} ms)`);
+        else steps.push(`${T()} recusada: ${r.error ?? r.code}`);
+        if (r.ok && r.orderId) mine.set(r.orderId, f);
+
+        // A carteira é a verdade. Ordem "delayed" (atraso dos mercados de esporte) volta com 0 e casa segundos depois;
+        // "saldo insuficiente" costuma ser justamente uma venda anterior que já casou. Antes de concluir
+        // "nada vendido" ou mandar outra ordem, espera a carteira (até 8 s) e conta o que saiu dela.
         if (f <= 0) {
-          stoppedBy = "sem comprador no preço mínimo";
-          break;
+          const until = performance.now() + 8_000;
+          let w = await freshWallet();
+          while ((w == null || real - w <= before + 0.01) && performance.now() < until) {
+            await sleep(400);
+            w = await freshWallet();
+          }
+          const byWallet = w != null ? Math.min(o.shares, real - w) - before : 0;
+          if (byWallet >= 0.01) {
+            f = byWallet;
+            spent = byWallet * (quoteAvg ?? limitPrice); // estimativa; o valor exato aparece no histórico
+            steps.push(`${T()} carteira confirma venda de ${fUsd(f)} sh`);
+            if (r.ok && r.orderId) mine.set(r.orderId, f);
+          }
         }
+        if (f <= 0) {
+          if (!r.ok) {
+            lastErr = r.error ?? r.code;
+            break;
+          }
+          // Nada casou e a carteira não mudou (o book andou durante o envio): tenta de novo no preço atual.
+          stoppedBy = "o book não absorveu";
+          continue;
+        }
+        lastErr = undefined;
         sold += f;
-        usd += r.spent ?? 0;
-        if (r.orderId) mine.set(r.orderId, f);
+        usd += spent;
         if (o.entryId) addClaim(o.entryId, f);
         push();
+        if (!r.ok) break; // a venda veio pela carteira depois de um erro: não insiste
       }
 
       // ---- liquidação: espera a rede confirmar e a carteira refletir (até 25 s), mostrando cada passo ----
@@ -483,6 +524,17 @@ async function sellWithQuote(o: {
       offChain();
     }
 
+    // Conferência final pela carteira: o que saiu dela além do contado (ex.: ordem atrasada que casou depois) entra como vendido.
+    if (wallet != null) {
+      const extra = Math.min(o.shares, real - wallet) - sold;
+      if (extra >= 0.01) {
+        sold += extra;
+        usd += extra * (quoteAvg ?? limitPrice);
+        if (o.entryId) addClaim(o.entryId, extra);
+        lastErr = undefined;
+        steps.push(`${T()} carteira mostra mais ${fUsd(extra)} sh vendidas`);
+      }
+    }
     const total = Math.round(performance.now() - t0);
     const left = Math.max(0, o.shares - sold);
     steps.push(`${T()} fim: vendido ${fUsd(sold)} de ${fUsd(o.shares)} sh`);
@@ -522,7 +574,7 @@ async function sellWithQuote(o: {
       toast("err", `Cashout ${o.outcome} falhou`, `${lastErr} · ${total} ms`, 10000);
       fin("error", "Falhou", 15_000);
     } else {
-      toast("info", `Cashout ${o.outcome}: nada executado`, `${last?.status ?? ""} Sem comprador no preço mínimo · ${total} ms`, 8000);
+      toast("info", `Cashout ${o.outcome}: nada executado`, `${last?.status ?? ""} O book não absorveu a venda em ${MAX_ROUNDS} tentativas · ${total} ms`, 8000);
       fin("error", "Nada vendido", 12_000);
     }
   } catch (err) {
