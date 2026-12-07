@@ -248,10 +248,12 @@ table { border-collapse: collapse; width: 100%; }
 .hist-table th:nth-child(3) { width: 66px; }
 .hist-table th:nth-child(4) { width: 76px; }
 .hist-table th:nth-child(5) { width: 80px; }
-.hist-table th:nth-child(6) { width: 130px; }
+.hist-table th:nth-child(6) { width: 150px; }
+.hist-sellodd { color: var(--text); }
 .hist-table tr.hist-day td { padding: 10px 4px 4px; background: transparent; font-size: 11.5px; }
 .hist-table tbody:first-of-type tr.hist-day td { padding-top: 4px; }
 .hist-st { white-space: nowrap; }
+.hist-table .ent-sidetag { color: var(--warn); }
 .hist-range { display: inline-flex; gap: 4px; margin-right: 6px; }
 .hist-range .btn { padding: 3px 8px; font-size: 11px; }
 .hist-range .btn.active { border-color: var(--a); color: var(--text); }

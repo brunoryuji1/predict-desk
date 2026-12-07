@@ -3,7 +3,7 @@
 import { createMemo, createResource, createSignal, For, Show, type JSX } from "solid-js";
 import { account, api, entriesVersion } from "../api";
 import { aggregateHistory, type Held, type HistRow } from "../history";
-import { fUsd } from "../format";
+import { fLisbon, fUsd } from "../format";
 import { SideCell } from "./Entries";
 import { describeSide } from "./Positions";
 import "./entries.css";
@@ -19,18 +19,19 @@ const STATUS_TIP: Record<HistRow["status"], string> = {
   Aberta: "Ainda em carteira: valor atual da posição",
   Ganhou: "Mercado resolvido a favor: valor resgatado",
   Perdeu: "Mercado resolvido contra (ou sem retorno)",
-  Vendida: "Saiu por cashout/venda: valor recebido",
+  Cashout: "Cashout durante o jogo: odd e shares vendidas, valor recebido",
   Resgatar: "Ganhou e ainda falta resgatar na Polymarket",
 };
 
 function Row(props: { r: HistRow }) {
   const d = createMemo(() => describeSide(props.r.conditionId, props.r.title, props.r.outcome));
   const tone = () => (props.r.pnl >= 0 ? "pos" : "neg");
+  const cashout = () => props.r.status === "Cashout";
   return (
     <tr>
-      <SideCell label={d().label} title={props.r.title} outcome={props.r.outcome} opp={d().opp} />
-      <td class="hist-n" title={`${props.r.entries} entrada${props.r.entries > 1 ? "s" : ""} neste dia`}>{props.r.entries}</td>
-      <td title="Odd média ponderada pelo valor apostado">{props.r.odd > 0 ? fUsd(props.r.odd) : "—"}</td>
+      <SideCell label={d().label} title={props.r.title} outcome={props.r.outcome} opp={d().opp} side={cashout() ? "cashout no jogo" : undefined} />
+      <td class="hist-n" title={`${props.r.entries} entrada${props.r.entries > 1 ? "s" : ""}${cashout() ? " fechada(s) neste cashout" : " que ficaram até o fim"}`}>{props.r.entries}</td>
+      <td title="Odd média de compra, ponderada pelo valor apostado">{props.r.odd > 0 ? fUsd(props.r.odd) : "—"}</td>
       <td
         title={
           props.r.fee > 0.005
@@ -40,12 +41,19 @@ function Row(props: { r: HistRow }) {
       >
         $ {fUsd(props.r.net)}
       </td>
-      <td>$ {fUsd(props.r.shares)}</td>
-      <td class="ent-now" title={STATUS_TIP[props.r.status]}>
+      <td title={cashout() ? "Shares vendidas no cashout" : ""}>{cashout() ? `${fUsd(props.r.shares)} sh` : `$ ${fUsd(props.r.shares)}`}</td>
+      <td class="ent-now" title={cashout() ? `Cashout em ${fLisbon(props.r.sellTime ?? null)} a odd ${fUsd(props.r.sellOdd ?? 0)}: recebido $${fUsd(props.r.ret)}` : STATUS_TIP[props.r.status]}>
         <div class={`hist-st ${props.r.status === "Aberta" ? "" : tone()}`}>
-          {props.r.status} · $ {fUsd(props.r.ret)}
+          <Show when={cashout()} fallback={<>{props.r.status} · $ {fUsd(props.r.ret)}</>}>
+            Cashout · $ {fUsd(props.r.ret)}
+          </Show>
         </div>
-        <div class={`ent-pl ${tone()}`}>$ {props.r.pnl < 0 ? "-" : "+"}{fUsd(Math.abs(props.r.pnl))}</div>
+        <div class={`ent-pl ${tone()}`}>
+          <Show when={cashout()}>
+            <span class="hist-sellodd">odd {fUsd(props.r.sellOdd ?? 0)} · </span>
+          </Show>
+          $ {props.r.pnl < 0 ? "-" : "+"}{fUsd(Math.abs(props.r.pnl))}
+        </div>
       </td>
     </tr>
   );
