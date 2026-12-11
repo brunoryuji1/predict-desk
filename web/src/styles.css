@@ -285,7 +285,15 @@ table { border-collapse: collapse; width: 100%; }
 .toast.ok { border-left-color: var(--ok); }
 .toast.err { border-left-color: var(--bad); }
 .toast.info { border-left-color: var(--warn); }
+.toast { position: relative; padding-right: 26px; }
 .toast div { color: var(--muted); margin-top: 2px; }
+.toast.sticky { box-shadow: 0 0 0 1px var(--bad), 0 6px 18px rgba(0,0,0,.45); }
+.toast-x { position: absolute; top: 4px; right: 6px; background: none; border: 0; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; padding: 2px 4px; }
+.toast-x:hover { color: var(--text, #fff); }
+.toast .toast-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.toast-actions button { background: var(--bg2); color: var(--text); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.toast-actions button.primary { border-color: var(--warn); color: var(--warn); font-weight: 700; }
+.toast-actions button:hover { filter: brightness(1.25); }
 .ladder-sub .sending { color: var(--warn); font-weight: 700; }
 
 /* Limit: linha cujo stake não chega ao mínimo de shares da Polymarket (clique só avisa, não envia). */

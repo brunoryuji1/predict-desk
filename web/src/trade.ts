@@ -1,6 +1,6 @@
 // Ações de trade com feedback imediato (latência medida ponta a ponta).
 // Confirmações usam o modal da mesa (components/Confirm), nunca o confirm() do navegador.
-import { api, openOrders as openOrdersNow, type DeskPosition } from "./api";
+import { api, isFinal, onOrder, openOrders as openOrdersNow, unconfirmedOn, type DeskPosition, type OrderResult, type OrderState } from "./api";
 import { chainStatus, chainSummary, onChainStatus, pollBalance } from "./live";
 import { bestAsk, bestBid, simulateBuy, simulateSell, subscribe, useBook } from "./marketWs";
 import { liveToast, prefs, toast, uid } from "./state";
@@ -20,20 +20,115 @@ const fType = () => (prefs.orderType === "FOK" ? "FOK (tudo ou nada)" : "FAK (ex
 
 type Live = ReturnType<typeof liveToast>;
 
+// ---------- ciclo de vida da ordem na tela ----------
+// Toda ordem tem um resultado explícito: enviada, falhou (com motivo) ou travada (com "Verificar" / "Reenviar").
+// A mesa destrava assim que o servidor responde (no máximo ~30 s, mesmo que a corretora não responda).
+const STATE_PT: Record<OrderState, string> = {
+  enviando: "enviando…",
+  processando: "processando na corretora…",
+  verificando: "sem resposta, verificando na corretora…",
+  enviada: "enviada",
+  falhou: "falhou",
+  travada: "sem confirmação",
+};
+const lastStep = (r: OrderResult) => r.steps?.[r.steps.length - 1]?.msg ?? "";
+const secs = (t0: number) => `${((performance.now() - t0) / 1000).toFixed(1)} s`;
+
+/**
+ * Envia e acompanha uma ordem até o resultado final, num aviso ao vivo.
+ * `send` faz a chamada; `onSent` mostra o resultado de uma ordem enviada; `retry` manda uma ordem NOVA
+ * (só oferecido quando há certeza de que nada foi executado).
+ */
+async function sendTracked(o: {
+  label: string;
+  lt: Live;
+  t0: number;
+  send: (clientId: string) => Promise<OrderResult>;
+  onSent: (r: OrderResult) => void;
+  retry?: () => void;
+}) {
+  const { label, lt, t0 } = o;
+  const clientId = uid();
+  let lastKey = "";
+  let finished = false;
+  let cap: number | undefined;
+  const progress = (u: OrderResult) =>
+    lt.update(u.state === "verificando" ? "err" : "info", `${label}: ${STATE_PT[u.state]}`, `${lastStep(u)} · ${secs(t0)}`);
+  const settle = (r: OrderResult) => {
+    const key = `${r.state}:${r.steps?.length ?? 0}:${r.local ? 1 : 0}`;
+    if (key === lastKey) return;
+    lastKey = key;
+    if (!isFinal(r.state)) {
+      progress(r);
+      // Resposta "ainda processando": o resultado vem pelo WebSocket. Se não vier, oferece verificar.
+      clearTimeout(cap);
+      cap = window.setTimeout(() => !finished && stuckUi({ ...r, state: "travada", error: "A corretora não concluiu a ordem a tempo.", canRecheck: true }), 90_000);
+      return;
+    }
+    finished = true;
+    clearTimeout(cap);
+    if (r.state === "enviada") return o.onSent(r);
+    if (r.state === "falhou") {
+      const where =
+        r.sent === false ? "Nada foi enviado à corretora." : r.sent ? "A corretora recebeu e recusou: nada executado." : "";
+      lt.update("err", `${label} falhou`, [r.error ?? r.code, where, secs(t0)].filter(Boolean).join(" · "), [
+        ...(o.retry && r.canRetry !== false ? [{ label: "Tentar de novo", primary: true, run: () => (lt.close(), o.retry!()) }] : []),
+      ]);
+      return lt.done(0);
+    }
+    stuckUi(r);
+  };
+  const stuckUi = (r: OrderResult) => {
+    lt.update("err", `${label}: ${STATE_PT.travada}`, `${r.error ?? "Não foi possível confirmar."} · ${secs(t0)}`, [
+      { label: "Verificar de novo", primary: true, run: () => again(() => api.recheckOrder(clientId), "verificando na corretora…") },
+      ...(r.canRepost ? [{ label: "Reenviar a mesma ordem", run: () => again(() => api.repostOrder(clientId), "reenviando a mesma ordem…") }] : []),
+    ]);
+    lt.done(0);
+  };
+  const again = (fn: () => Promise<OrderResult>, msg: string) => {
+    finished = false;
+    lastKey = "";
+    lt.update("info", `${label}: ${msg}`, "não duplica: é a mesma ordem", []);
+    lt.done(120_000);
+    fn().then(settle, (e) => stuckUi({ clientId, ok: false, state: "travada", sent: null, ms: 0, timings: [], error: String((e as Error).message), canRecheck: true }));
+  };
+  const off = onOrder(clientId, (u) => {
+    if (finished && isFinal(u.state) && u.state === "enviada") return settle(u); // resultado tardio (ex.: apareceu depois)
+    if (!finished) settle(u);
+  });
+  window.setTimeout(off, 10 * 60_000);
+  const r = await o.send(clientId);
+  settle(r);
+}
+
+/** Antes de enviar: se há ordem sem confirmação neste lado, avisa (enviar outra pode duplicar). */
+async function guardUnconfirmed(assetId: string, outcome: string) {
+  const open = unconfirmedOn(assetId);
+  if (!open.length) return true;
+  return ask({
+    title: "Ordem anterior sem confirmação",
+    subtitle: outcome,
+    kind: "danger",
+    cancel: "Não enviar",
+    view: () => ({
+      hero: { label: "Neste lado", value: `${open.length} ordem(ns)`, note: "ainda sem resposta da corretora" },
+      rows: open.map((o) => ({ k: o.side === "SELL" ? "Venda" : "Compra", v: o.state === "travada" ? "sem confirmação da corretora" : "verificando na corretora…" })),
+      warn: "A ordem anterior pode ter sido executada. Use \"Verificar de novo\" no aviso dela antes, para não entrar duas vezes.",
+      confirm: "Enviar outra mesmo assim",
+    }),
+  });
+}
+
 /**
  * Compra a mercado ao vivo: o aviso nasce em "enviando…" no clique e vai sendo atualizado
  * (executada com preço e latência → casada → minerada → confirmada, ou falhou na rede).
  */
-function trackBuy(label: string, r: Awaited<ReturnType<typeof api.order>>, t0: number, lt: Live) {
+function trackBuy(label: string, r: OrderResult, t0: number, lt: Live, retry?: () => void) {
   const total = Math.round(performance.now() - t0);
-  if (!r.ok) {
-    lt.update("err", `${label} falhou`, `${r.error ?? r.code} · ${total} ms`);
-    return lt.done(8000);
-  }
   const filled = r.filledShares ?? 0;
   if (filled <= 0) {
-    lt.update("info", `${label}: nada executado`, `${r.status} · ${total} ms`);
-    return lt.done(5000);
+    lt.update("info", `${label}: nada executado`, `Sem liquidez até o preço limite (${r.status}) · ${total} ms`, retry ? [{ label: "Tentar de novo", primary: true, run: () => (lt.close(), retry()) }] : undefined);
+    return lt.done(retry ? 12_000 : 5000);
   }
   const head = `${label}: ${fUsd(filled)} sh @ ${r.avgPrice ? fOdd(r.avgPrice) : "—"}`;
   const body = () => `$${fUsd(r.spent ?? 0)} · ${total} ms (servidor ${Math.round(r.ms)} ms) · ${r.orderId ? chainSummary([r.orderId]) : r.status}`;
@@ -45,7 +140,7 @@ function trackBuy(label: string, r: Awaited<ReturnType<typeof api.order>>, t0: n
     clearTimeout(cap);
     if (st === "FAILED") lt.update("err", `${label}: falhou na rede`, `${fUsd(filled)} sh não entraram na carteira · ${body()}`);
     else lt.update("ok", head, body());
-    lt.done(st === "FAILED" ? 12000 : 5000);
+    lt.done(st === "FAILED" ? 0 : 5000);
   };
   const off = onChainStatus((oid, st) => {
     if (oid !== id) return;
@@ -88,15 +183,24 @@ export async function buy(assetId: string, outcome: string, tick: number, stake:
   }
   const key = `buy:${assetId}`;
   if (busy()[key]) return;
+  if (!(await guardUnconfirmed(assetId, outcome))) return;
   mark(key, true);
   const t0 = performance.now();
-  const lt = liveToast("info", `Compra ${outcome}: enviando…`, `$${fUsd(stake)} até ${fOdd(limitPrice)}`);
+  const label = `Compra ${outcome}`;
+  const lt = liveToast("info", `${label}: enviando…`, `$${fUsd(stake)} até ${fOdd(limitPrice)}`);
+  const retry = () => buy(assetId, outcome, tick, stake, limit);
   try {
-    const r = await api.order({ clientId: uid(), assetId, side: "BUY", amount: stake, limitPrice, orderType: prefs.orderType });
-    trackBuy(`Compra ${outcome}`, r, t0, lt);
+    await sendTracked({
+      label,
+      lt,
+      t0,
+      retry,
+      send: (clientId) => api.order({ clientId, assetId, side: "BUY", amount: stake, limitPrice, orderType: prefs.orderType }),
+      onSent: (r) => trackBuy(label, r, t0, lt, retry),
+    });
   } catch (e) {
-    lt.update("err", "Compra falhou", String((e as Error).message));
-    lt.done(8000);
+    lt.update("err", `${label} falhou`, String((e as Error).message), [{ label: "Tentar de novo", primary: true, run: () => (lt.close(), retry()) }]);
+    lt.done(0);
   } finally {
     mark(key, false);
   }
@@ -124,27 +228,32 @@ export async function placeLimit(assetId: string, outcome: string, price: number
   }
   const key = `limit:${assetId}:${price}`;
   if (busy()[key]) return;
+  if (!(await guardUnconfirmed(assetId, outcome))) return;
   mark(key, true);
   const t0 = performance.now();
-  const lt = liveToast("info", `Limite ${outcome}: enviando…`, `$${fUsd(stake)} a ${fOdd(price)}`);
+  const label = `Limite ${outcome}`;
+  const lt = liveToast("info", `${label}: enviando…`, `$${fUsd(stake)} a ${fOdd(price)}`);
+  const retry = () => placeLimit(assetId, outcome, price, stake);
   try {
-    const r = await api.order({ clientId: uid(), assetId, side: "BUY", amount: stake, limitPrice: price, orderType: "LIMIT" });
-    const total = Math.round(performance.now() - t0);
-    if (r.ok) {
-      lt.update(
-        "ok",
-        `Limite ${outcome}: ${fUsd(r.limitShares ?? 0)} sh @ ${fOdd(r.limitPrice ?? price)}`,
-        `${/^live$/i.test(r.status ?? "") ? "no book" : r.status} · ${total} ms (servidor ${Math.round(r.ms)} ms)`,
-      );
-      lt.done(5000);
-      if (r.orderId) watchLimitFills(outcome, r.orderId, r.limitShares ?? 0);
-    } else {
-      lt.update("err", `Limite ${outcome} falhou`, `${r.error ?? r.code} · ${total} ms`);
-      lt.done(8000);
-    }
+    await sendTracked({
+      label,
+      lt,
+      t0,
+      retry,
+      send: (clientId) => api.order({ clientId, assetId, side: "BUY", amount: stake, limitPrice: price, orderType: "LIMIT" }),
+      onSent: (r) => {
+        lt.update(
+          "ok",
+          `${label}: ${fUsd(r.limitShares ?? 0)} sh @ ${fOdd(r.limitPrice ?? price)}`,
+          `${/^live$/i.test(r.status ?? "") ? "no book" : r.status} · ${Math.round(performance.now() - t0)} ms (servidor ${Math.round(r.ms)} ms)`,
+        );
+        lt.done(5000);
+        if (r.orderId) watchLimitFills(outcome, r.orderId, r.limitShares ?? 0);
+      },
+    });
   } catch (e) {
-    lt.update("err", "Limite falhou", String((e as Error).message));
-    lt.done(8000);
+    lt.update("err", `${label} falhou`, String((e as Error).message), [{ label: "Tentar de novo", primary: true, run: () => (lt.close(), retry()) }]);
+    lt.done(0);
   } finally {
     mark(key, false);
   }

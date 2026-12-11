@@ -9,7 +9,7 @@ import { clobRtt, DeskError, initSecure, secureStatus, startKeepWarm } from "./p
 import { listEvents, onEventsChanged, startEventsLoop } from "./markets";
 import { getAccount, onAccountChanged, refreshAccount, startAccountLoop } from "./account";
 import { getHolders } from "./holders";
-import { placeOrder, startWarmLoop, tokenBalance, warmMarket, type OrderRequest } from "./orders";
+import { getOrderStatus, listPendingOrders, onOrderUpdate, placeOrder, recheckOrder, repostOrder, startWarmLoop, tokenBalance, warmMarket, type OrderRequest } from "./orders";
 import { onUserEvent, startUserStream, userStreamUp } from "./userStream";
 import { cancel, getOpenOrders, onOpenOrdersChanged, startOpenOrdersLoop } from "./openOrders";
 import { getEntries, invalidateEntries } from "./trades";
@@ -62,6 +62,8 @@ onEventsChanged((e) => broadcast("events", e));
 onAccountChanged((a) => broadcast("account", a));
 onUserEvent((e) => broadcast("user", e));
 onOpenOrdersChanged((o) => broadcast("orders", o));
+// Ciclo de vida de cada ordem (enviando → processando/verificando → enviada/falhou/travada), em tempo real.
+onOrderUpdate((o) => broadcast("order", o));
 // Entradas por partida: a cada fill, avisa o navegador para recarregar
 // (de novo após 4 s e 20 s, quando o data-api já indexou a transação).
 let entriesTimers: ReturnType<typeof setTimeout>[] = [];
@@ -151,6 +153,18 @@ const server = Bun.serve<WsData>({
         const body = (await req.json()) as OrderRequest;
         return json(await placeOrder(body));
       }
+      if (p === "/api/order-status") {
+        const st = getOrderStatus(url.searchParams.get("clientId") ?? "");
+        return st ? json(st) : json({ error: "ordem desconhecida", code: "UNKNOWN" }, 404);
+      }
+      if (p === "/api/order/recheck" && req.method === "POST") {
+        const { clientId } = (await req.json()) as { clientId: string };
+        return json(await recheckOrder(clientId));
+      }
+      if (p === "/api/order/repost" && req.method === "POST") {
+        const { clientId } = (await req.json()) as { clientId: string };
+        return json(await repostOrder(clientId));
+      }
       return json({ error: "rota inexistente" }, 404);
     } catch (e) {
       if (e instanceof DeskError) return json({ error: e.message, code: e.code }, e.status);
@@ -165,6 +179,7 @@ const server = Bun.serve<WsData>({
       send(ws, "events", listEvents());
       send(ws, "account", getAccount());
       send(ws, "orders", getOpenOrders());
+      for (const o of listPendingOrders()) send(ws, "order", o);
     },
     message(ws, msg) {
       if (msg === "ping") ws.send("pong");

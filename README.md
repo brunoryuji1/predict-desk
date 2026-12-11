@@ -43,6 +43,15 @@ Ordens reais ficam **desligadas** até você colocar `TRADING_ENABLED=1` no `.de
 - O topo mostra a saúde de tudo: servidor, conta, ping do book, RTT do CLOB, lag do último evento, canal de fills.
 - Cada ordem mostra o tempo total (clique → confirmação) e o tempo no servidor.
 
+### Envio de ordens (estados)
+Cada ordem mostra um aviso ao vivo e sempre termina num destes estados. O book nunca fica travado: o servidor responde em no máximo ~25 s.
+- **enviando…** → **processando na corretora…** (atraso de matching dos mercados de esporte) → **enviada** (executada, parcial, nada executado ou no book).
+- **falhou**: com o motivo e se chegou ou não à corretora. Botão **Tentar de novo** (manda uma ordem nova; só aparece quando nada foi executado).
+- **sem resposta, verificando na corretora…**: a resposta do envio se perdeu; o servidor pergunta à corretora pelo ID da ordem (hash calculado na assinatura) se ela chegou e quanto executou.
+- **sem confirmação** (travada): nem a verificação respondeu. Botões **Verificar de novo** e **Reenviar a mesma ordem** (reenvia a ordem já assinada: a corretora nunca executa o mesmo ID duas vezes, então não duplica). Enviar outra ordem no mesmo lado pede confirmação antes.
+
+Para ver na tela sem chaves: `MOCK_ORDER=travada bun run mock` (ou `falhou`).
+
 ### Testar sem chaves
 `bun run mock` sobe um servidor com dados falsos. No console do navegador:
 `localStorage.setItem("pd:marketWs","ws://127.0.0.1:8787/mock-market"); location.reload()`

@@ -92,29 +92,46 @@ export function closePanel(eventId: string) {
 }
 
 // ---------- toasts ----------
-export type Toast = { id: number; kind: "ok" | "err" | "info"; title: string; body?: string };
+export type ToastAction = { label: string; run: () => void; primary?: boolean };
+export type Toast = { id: number; kind: "ok" | "err" | "info"; title: string; body?: string; actions?: ToastAction[]; sticky?: boolean };
 const [toasts, setToasts] = createSignal<Toast[]>([]);
 export { toasts };
 let tid = 1;
+// Avisos que exigem atenção (ordem falhou/travada) nunca são empurrados para fora pelos novos.
+const keep = (l: Toast[]) => {
+  const sticky = l.filter((t) => t.sticky);
+  const rest = l.filter((t) => !t.sticky).slice(0, Math.max(3, 6 - sticky.length));
+  return l.filter((t) => sticky.includes(t) || rest.includes(t));
+};
+export const dismissToast = (id: number) => setToasts((l) => l.filter((x) => x.id !== id));
 export function toast(kind: Toast["kind"], title: string, body?: string, ttl = 5000) {
   const t = { id: tid++, kind, title, body };
-  setToasts((l) => [t, ...l].slice(0, 6));
-  setTimeout(() => setToasts((l) => l.filter((x) => x.id !== t.id)), ttl);
+  setToasts((l) => keep([t, ...l]));
+  setTimeout(() => dismissToast(t.id), ttl);
 }
 
-/** Aviso que muda de conteúdo enquanto a ordem anda (enviando → executada → na rede). Some `ttl` ms após `done`. */
+/**
+ * Aviso que muda de conteúdo enquanto a ordem anda (enviando → executada → na rede). Some `ttl` ms após `done`;
+ * `done(0)` deixa fixo até o usuário fechar (usado quando a ordem falhou ou travou).
+ */
 export function liveToast(kind: Toast["kind"], title: string, body?: string) {
   const id = tid++;
   let timer: number | undefined;
-  setToasts((l) => [{ id, kind, title, body }, ...l].slice(0, 6));
-  const update = (k: Toast["kind"], t: string, b?: string) =>
-    setToasts((l) => (l.some((x) => x.id === id) ? l.map((x) => (x.id === id ? { id, kind: k, title: t, body: b } : x)) : [{ id, kind: k, title: t, body: b }, ...l].slice(0, 6)));
+  let sticky = false;
+  setToasts((l) => keep([{ id, kind, title, body }, ...l]));
+  const update = (k: Toast["kind"], t: string, b?: string, actions?: ToastAction[]) =>
+    setToasts((l) => {
+      const n: Toast = { id, kind: k, title: t, body: b, actions, sticky };
+      return l.some((x) => x.id === id) ? l.map((x) => (x.id === id ? n : x)) : keep([n, ...l]);
+    });
   const done = (ttl = 5000) => {
     clearTimeout(timer);
-    timer = window.setTimeout(() => setToasts((l) => l.filter((x) => x.id !== id)), ttl);
+    sticky = ttl <= 0;
+    setToasts((l) => l.map((x) => (x.id === id ? { ...x, sticky } : x)));
+    if (!sticky) timer = window.setTimeout(() => dismissToast(id), ttl);
   };
-  done(60_000); // segurança: nunca fica para sempre
-  return { update, done };
+  done(120_000); // segurança: um aviso "em andamento" nunca fica para sempre
+  return { update, done, close: () => (clearTimeout(timer), dismissToast(id)) };
 }
 
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);

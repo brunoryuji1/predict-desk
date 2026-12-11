@@ -82,6 +82,25 @@ Bun.serve<{ kind: string; ids: Set<string> }>({
     if (u.pathname === "/api/entries") return Response.json(demoEntries);
     if (u.pathname === "/api/history") return Response.json(demoHistory());
     if (u.pathname === "/api/balance") return Response.json({ shares: +demoBalance.toFixed(6) });
+    // MOCK_ORDER=travada|falhou|verificando: imita os problemas de envio (ordem sem confirmação, recusada, resposta perdida).
+    if (u.pathname === "/api/order/recheck" || u.pathname === "/api/order/repost")
+      return req.json().then(async (o: any) => {
+        await Bun.sleep(1200);
+        return Response.json({ clientId: o.clientId, ok: true, state: "enviada", sent: true, orderId: "0xdemo-ok", status: "matched", filledShares: 11.9, spent: 10, avgPrice: 0.84, ms: 1200, timings: [], steps: [{ at: Date.now(), msg: "corretora confirma que recebeu a ordem (MATCHED)" }] });
+      });
+    if (u.pathname === "/api/order" && process.env.MOCK_ORDER)
+      return req.json().then(async (o: any) => {
+        const step = (msg: string) => ({ at: Date.now(), msg });
+        const base = { clientId: o.clientId, assetId: o.assetId, side: o.side, ms: 0, timings: [] };
+        const push = (data: any) => { for (const ws of apps) ws.send(JSON.stringify({ type: "order", data })); };
+        push({ ...base, ok: false, state: "enviando", sent: false, steps: [step("recebida pelo servidor")] });
+        await Bun.sleep(900);
+        if (process.env.MOCK_ORDER === "falhou")
+          return Response.json({ ...base, ok: false, state: "falhou", sent: true, code: "REJECTED", canRetry: true, error: "Saldo ou aprovação insuficiente · not enough balance / allowance", steps: [step("corretora recusou")] });
+        push({ ...base, ok: false, state: "verificando", sent: null, steps: [step("recebida pelo servidor"), step("sem resposta do envio (tempo esgotado (8s) ao enviar à corretora); verificando na corretora…")] });
+        await Bun.sleep(2500);
+        return Response.json({ ...base, ok: false, state: "travada", sent: null, code: "UNCONFIRMED", canRecheck: true, canRepost: true, error: "Sem confirmação da corretora (falha de conexão com a corretora). A ordem pode ou não ter sido executada: verifique de novo ou reenvie a mesma ordem (não duplica).", steps: [step("travada")] });
+      });
     if (u.pathname === "/api/order") {
       // Venda demo: o book absorve no máximo 5 shares por vez (mostra o progresso vendido / falta).
       // Cada ordem gera eventos do canal "user" (casada → minerada → confirmada) e a carteira muda ~1,5 s depois.

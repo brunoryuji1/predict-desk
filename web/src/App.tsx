@@ -2,7 +2,7 @@ import { Icon } from "./components/Icon";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { account, serverUp, status } from "./api";
 import { connState, lagMs, pingMs } from "./marketWs";
-import { persist, prefs, setPrefs, toasts, hoverPanel, setStake } from "./state";
+import { dismissToast, persist, prefs, setPrefs, toasts, hoverPanel, setStake } from "./state";
 import { fUsd } from "./format";
 import { Sidebar } from "./components/Sidebar";
 import { Panel } from "./components/Panel";
@@ -149,10 +149,22 @@ export function App() {
       <div class="toasts">
         <For each={toasts()}>
           {(t) => (
-            <div class={`toast ${t.kind}`}>
+            <div class={`toast ${t.kind}`} classList={{ sticky: !!t.sticky }}>
+              <button class="toast-x" onClick={() => dismissToast(t.id)} title="Fechar" aria-label="Fechar aviso">×</button>
               <b>{t.title}</b>
               <Show when={t.body}>
                 <div>{t.body}</div>
+              </Show>
+              <Show when={t.actions?.length}>
+                <div class="toast-actions">
+                  <For each={t.actions}>
+                    {(a) => (
+                      <button class={a.primary ? "primary" : ""} onClick={() => a.run()}>
+                        {a.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
               </Show>
             </div>
           )}
