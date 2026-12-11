@@ -107,6 +107,8 @@ export type OrderResult = {
   startedAt?: number;
   ms: number;
   timings: { path: string; ms: number }[];
+  /** Onde o tempo foi no servidor (ms). */
+  phases?: { prep?: number; post?: number; hold?: number; marketDelay?: number; fills?: number; via?: string };
   /** true = resultado montado no navegador (servidor da mesa não respondeu). */
   local?: boolean;
 };

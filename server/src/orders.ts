@@ -71,6 +71,16 @@ export type OrderResult = {
   startedAt: number;
   ms: number;
   timings: Timing[];
+  /** Onde o tempo foi (ms): preparar+assinar, POST até a resposta, espera na corretora (atraso do mercado + detecção), leitura dos fills. */
+  phases?: OrderPhases;
+};
+export type OrderPhases = {
+  prep?: number;
+  post?: number;
+  hold?: number; // aceita "delayed" → resultado conhecido (inclui o atraso obrigatório do mercado)
+  marketDelay?: number; // atraso configurado pela Polymarket neste mercado (secondsDelay)
+  fills?: number; // resultado conhecido → preço médio calculado
+  via?: "resposta" | "ws" | "consulta";
 };
 
 function roundToTick(p: number, tick: number, dir: "up" | "down") {
@@ -155,6 +165,10 @@ type Track = {
   hash?: string; // orderID calculado na assinatura
   tick: number;
   busy?: Promise<OrderResult>; // verificação/reenvio em andamento
+  // marcas de tempo (performance.now) para o detalhamento por etapa
+  tSigned?: number;
+  tAccepted?: number;
+  tResolved?: number;
 };
 const tracks = new Map<string, Track>();
 const listeners = new Set<(r: OrderResult) => void>();
@@ -294,13 +308,16 @@ function settleMarket(tr: Track, orderId: string, status: string, making: number
   const r = tr.req;
   const filledShares = r.side === "BUY" ? taking : making;
   const spent = r.side === "BUY" ? making : taking;
+  const now = performance.now();
+  const ph = phasesOf(tr, now);
+  tr.view.phases = ph;
   refreshAccount().catch(() => {});
   // A lista de posições da data-api demora alguns segundos para refletir o fill.
   if (filledShares > 0) for (const d of [2_500, 6_000, 12_000]) setTimeout(() => refreshAccount().catch(() => {}), d);
   log.info(
     `ORDEM ${r.side} ${short(orderId)} ${status} ${filledShares.toFixed(2)} sh por $${spent.toFixed(2)} em ${(performance.now() - tr.t0).toFixed(0)}ms [${tr.view.timings
       .map((t) => `${t.path} ${t.ms}ms`)
-      .join(", ")}]`,
+      .join(", ")}] etapas: preparo ${ph.prep ?? "?"} · POST ${ph.post ?? "?"}${ph.hold != null ? ` · espera na corretora ${ph.hold} (atraso do mercado ${ph.marketDelay ?? 0})` : ""}${ph.fills != null ? ` · fills ${ph.fills} via ${ph.via}` : ""}`,
   );
   return emit(
     tr,
@@ -321,6 +338,21 @@ function settleMarket(tr: Track, orderId: string, status: string, making: number
     },
     step,
   );
+}
+
+function phasesOf(tr: Track, now: number): OrderPhases {
+  const r1 = (x: number) => Math.round(x);
+  const ph: OrderPhases = { ...(tr.view.phases ?? {}) };
+  if (tr.tSigned != null) ph.prep = r1(tr.tSigned - tr.t0);
+  if (tr.tSigned != null && tr.tAccepted != null) ph.post = r1(tr.tAccepted - tr.tSigned);
+  if (tr.tAccepted != null && tr.tResolved != null) {
+    ph.hold = r1(tr.tResolved - tr.tAccepted);
+    ph.fills = r1(now - tr.tResolved);
+  }
+  const d = findMarketByAsset(tr.req.assetId)?.delaySec ?? 0;
+  if (ph.hold != null) ph.marketDelay = d * 1000;
+  ph.via ??= "resposta";
+  return ph;
 }
 
 function fail(tr: Track, p: { code: string; error: string; sent: boolean | null; step?: string; status?: string }) {
@@ -364,6 +396,7 @@ async function handleResponse(tr: Track, res: any): Promise<OrderResult> {
   const orderId = String(res.orderId ?? tr.hash ?? "");
   if (tr.hash && orderId && tr.hash.toLowerCase() !== orderId.toLowerCase())
     log.warn(`hash calculado ${short(tr.hash)} ≠ orderID da corretora ${short(orderId)} (verificação por ID pode falhar)`);
+  tr.tAccepted ??= performance.now();
   emit(tr, { sent: true, orderId, status: String(res.status) }, `corretora aceitou (${res.status})`);
 
   if (r.orderType === "LIMIT") {
@@ -396,21 +429,102 @@ async function handleResponse(tr: Track, res: any): Promise<OrderResult> {
     return settleMarket(tr, orderId, status, Number(res.makingAmount), Number(res.takingAmount), `executada: ${status}`);
 
   // Mercados de esporte: a ordem volta "delayed" com 0 executado e só casa uns segundos depois.
-  emit(tr, { state: "processando" }, "corretora processando (atraso de matching do mercado)");
+  const delaySec = findMarketByAsset(r.assetId)?.delaySec ?? 0;
+  emit(
+    tr,
+    { state: "processando" },
+    delaySec > 0
+      ? `Polymarket segura a ordem por ${delaySec} s antes de casar (regra do mercado ao vivo)`
+      : "corretora processando (atraso de matching do mercado)",
+  );
   return followPending(tr, orderId, DELAY_WAIT_MS);
 }
+
+// ---------- fills pelo canal "user" da Polymarket (WebSocket) ----------
+// O fill de uma ordem a mercado chega pelo WebSocket no instante em que casa, com o preço de cada maker.
+// Usamos isso para (1) acordar a consulta na hora certa e (2) dispensar a ida extra ao REST de trades.
+const wsTrades = new Map<string, { at: number; trades: Map<string, any[]> }>(); // orderId (minúsc.) → tradeId → makerOrders
+const wsWaiters = new Map<string, Set<() => void>>();
+/** Recebe os eventos do canal "user" (ligado no index). */
+export function feedUserEvent(evt: any) {
+  if ((evt?.type ?? evt?.event_type) !== "trade") return;
+  const p = evt.payload ?? evt;
+  const id = String(p.takerOrderId ?? p.taker_order_id ?? "").toLowerCase();
+  if (!id || /FAILED/i.test(String(p.status ?? ""))) return;
+  const tid = String(p.id ?? `${p.matchedAt ?? ""}`);
+  let e = wsTrades.get(id);
+  if (!e) {
+    e = { at: Date.now(), trades: new Map() };
+    wsTrades.set(id, e);
+    setTimeout(() => wsTrades.delete(id), 5 * 60_000);
+  }
+  e.trades.set(tid, (p.makerOrders ?? p.maker_orders ?? []) as any[]);
+  for (const fn of wsWaiters.get(id) ?? []) fn();
+}
+/** Fills do WebSocket para esta ordem, se batem com o executado informado pela corretora. */
+function fillsFromWs(orderId: string, sizeMatched: number, r: OrderRequest) {
+  const e = wsTrades.get(orderId.toLowerCase());
+  if (!e) return null;
+  let got = 0,
+    usd = 0;
+  for (const makers of e.trades.values())
+    for (const m of makers) {
+      const amt = Number(m.matchedAmount ?? m.matched_amount) || 0;
+      const p = String(m.assetId ?? m.asset_id ?? m.tokenId) === r.assetId ? Number(m.price) : 1 - Number(m.price);
+      got += amt;
+      usd += amt * p;
+    }
+  if (Math.abs(got - sizeMatched) > 1e-4) return null;
+  return r.side === "SELL" ? { making: got, taking: usd } : { making: usd, taking: got };
+}
+/** Espera `ms` ou até chegar um evento do WebSocket para esta ordem (o que vier primeiro). */
+function waitWs(orderId: string, ms: number): Promise<void> {
+  const id = orderId.toLowerCase();
+  return new Promise((res) => {
+    let set = wsWaiters.get(id);
+    if (!set) wsWaiters.set(id, (set = new Set()));
+    const done = () => {
+      clearTimeout(t);
+      set!.delete(done);
+      if (!set!.size) wsWaiters.delete(id);
+      res();
+    };
+    const t = setTimeout(done, Math.max(0, ms));
+    set.add(done);
+  });
+}
+
+const POLL_MS = 100; // intervalo entre consultas perto do fim do atraso (cada consulta ainda leva ~1 RTT)
+const EARLY_MS = 120; // começa a consultar um pouco antes do fim do atraso configurado
+const WS_FILLS_WAIT_MS = 250; // resultado conhecido sem fill no WebSocket: espera isso antes de ler os fills via REST
 
 /** Acompanha uma ordem aceita até sair de "delayed". Se passar do tempo, responde "processando" e continua em segundo plano. */
 async function followPending(tr: Track, orderId: string, waitMs: number, background = false): Promise<OrderResult> {
   const since = Math.floor(tr.view.startedAt / 1000) - 30;
   const until = performance.now() + waitMs;
+  // A Polymarket só casa depois do atraso do mercado: consultar antes disso é desperdício.
+  const delayMs = (findMarketByAsset(tr.req.assetId)?.delaySec ?? 0) * 1000;
+  const firstAt = (tr.tAccepted ?? performance.now()) + delayMs - EARLY_MS;
+  if (!background) await waitWs(orderId, firstAt - performance.now());
   while (performance.now() < until) {
-    await sleep(300);
     const o = await lookupOrder(orderId).catch(() => undefined);
     if (o && !pendingStatus(String(o.status))) {
-      const f = await fillsOf({ ...o, id: orderId }, tr.req, since);
+      tr.tResolved ??= performance.now();
+      const shares = Number(o.sizeMatched) || 0;
+      let f = shares > 0 ? fillsFromWs(orderId, shares, tr.req) : { making: 0, taking: 0 };
+      let via: OrderPhases["via"] = "ws";
+      if (!f) {
+        await waitWs(orderId, WS_FILLS_WAIT_MS);
+        f = fillsFromWs(orderId, shares, tr.req);
+      }
+      if (!f) {
+        via = "consulta";
+        f = await fillsOf({ ...o, id: orderId }, tr.req, since);
+      }
+      tr.view.phases = { ...(tr.view.phases ?? {}), via };
       return settleMarket(tr, orderId, `${String(o.status).toLowerCase()} (após atraso)`, f.making, f.taking, `resultado após atraso: ${o.status}`);
     }
+    await waitWs(orderId, background ? 1_000 : POLL_MS);
   }
   if (background) {
     log.warn(`ORDEM ${short(orderId)} ainda em processamento na corretora após ${(performance.now() - tr.t0) / 1000}s`);
@@ -594,6 +708,7 @@ async function execute(tr: Track): Promise<OrderResult> {
     );
     tr.signed = signed;
     tr.hash = ctx.orderHash;
+    tr.tSigned = performance.now();
     if (tr.hash) emit(tr, { orderId: tr.hash }, `assinada (ID ${short(tr.hash)}); enviando à corretora…`);
     else emit(tr, {}, "assinada; enviando à corretora…");
 

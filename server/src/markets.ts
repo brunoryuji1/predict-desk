@@ -15,6 +15,7 @@ export type DeskMarket = {
   tickSize: number;
   minSize: number; // mínimo de shares por ordem limite (orderMinSize; hoje 5 em todos)
   negRisk: boolean;
+  delaySec: number; // atraso obrigatório da Polymarket antes de casar ordens a mercado (mercados ao vivo; secondsDelay)
   acceptingOrders: boolean;
   closed: boolean;
   version: string;
@@ -99,6 +100,7 @@ function normalizeMarket(m: any): DeskMarket | null {
     tickSize: Number(m.orderPriceMinTickSize ?? 0.01),
     minSize: Number(m.orderMinSize) > 0 ? Number(m.orderMinSize) : 5,
     negRisk: !!m.negRisk,
+    delaySec: Number(m.secondsDelay) > 0 ? Number(m.secondsDelay) : 0,
     acceptingOrders: m.acceptingOrders !== false,
     closed: !!m.closed,
     version,

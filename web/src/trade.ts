@@ -120,6 +120,18 @@ async function guardUnconfirmed(assetId: string, outcome: string) {
 }
 
 /**
+ * Tempo do servidor separado por etapa. Em mercados ao vivo a Polymarket segura a ordem por alguns segundos
+ * antes de casar (secondsDelay): esse pedaço é regra da corretora, não rede nem mesa.
+ */
+export function serverTime(r: OrderResult): string {
+  const p = r.phases;
+  if (!p || p.hold == null || !p.marketDelay) return `servidor ${Math.round(r.ms)} ms`;
+  const send = (p.prep ?? 0) + (p.post ?? 0);
+  const ours = Math.max(0, Math.round(r.ms) - send - p.marketDelay);
+  return `envio ${send} ms + atraso da Polymarket ${(p.marketDelay / 1000).toLocaleString("pt-PT")} s + confirmação ${ours} ms`;
+}
+
+/**
  * Compra a mercado ao vivo: o aviso nasce em "enviando…" no clique e vai sendo atualizado
  * (executada com preço e latência → casada → minerada → confirmada, ou falhou na rede).
  */
@@ -131,7 +143,7 @@ function trackBuy(label: string, r: OrderResult, t0: number, lt: Live, retry?: (
     return lt.done(retry ? 12_000 : 5000);
   }
   const head = `${label}: ${fUsd(filled)} sh @ ${r.avgPrice ? fOdd(r.avgPrice) : "—"}`;
-  const body = () => `$${fUsd(r.spent ?? 0)} · ${total} ms (servidor ${Math.round(r.ms)} ms) · ${r.orderId ? chainSummary([r.orderId]) : r.status}`;
+  const body = () => `$${fUsd(r.spent ?? 0)} · ${total} ms (${serverTime(r)}) · ${r.orderId ? chainSummary([r.orderId]) : r.status}`;
   lt.update("ok", head, body());
   if (!r.orderId) return lt.done(5000);
   const id = r.orderId;

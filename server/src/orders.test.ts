@@ -28,17 +28,19 @@ mock.module("./poly", () => ({
       return post(o);
     },
     fetchOrder: ({ orderId }: any) => lookup(orderId),
-    listAccountTrades: () => ({ firstPage: async () => ({ items: trades }) }),
+    listAccountTrades: () => ({ firstPage: async () => (tradeReads++, { items: trades }) }),
   }),
 }));
 mock.module("./log", () => ({ log: { info() {}, warn() {}, debug() {}, error() {} } }));
 mock.module("./config", () => ({ config: { tradingEnabled: true, maxOrderUsd: 1000, builderCode: "" } }));
-mock.module("./markets", () => ({ findMarketByAsset: () => ({ tickSize: 0.01, minSize: 5, conditionId: "C" }) }));
+let delaySec = 0;
+let tradeReads = 0;
+mock.module("./markets", () => ({ findMarketByAsset: () => ({ tickSize: 0.01, minSize: 5, conditionId: "C", delaySec }) }));
 mock.module("./account", () => ({ refreshAccount: async () => {} }));
 mock.module("./openOrders", () => ({ addLocalOrder() {}, refreshOpenOrders() {} }));
 mock.module("@polymarket/client/actions", () => ({ createMarketOrder: async () => ({}), fetchBalanceAllowance: async () => ({ balance: "100000000" }) }));
 
-const { placeOrder, recheckOrder, repostOrder, onOrderUpdate } = await import("./orders");
+const { placeOrder, recheckOrder, repostOrder, onOrderUpdate, feedUserEvent } = await import("./orders");
 const never = () => new Promise<any>(() => {});
 let n = 0;
 const buy = (over: any = {}) => ({ clientId: `c${++n}`, assetId: "A", side: "BUY" as const, amount: 10, limitPrice: 0.5, orderType: "FAK" as const, ...over });
@@ -46,6 +48,8 @@ const buy = (over: any = {}) => ({ clientId: `c${++n}`, assetId: "A", side: "BUY
 beforeEach(() => {
   trades = [];
   posts = 0;
+  delaySec = 0;
+  tradeReads = 0;
   lookup = async () => undefined;
 });
 
@@ -85,6 +89,35 @@ describe("ciclo de vida da ordem", () => {
     expect(states).toContain("processando");
     expect(r.state).toBe("enviada");
     expect(r.filledShares).toBe(20);
+  });
+
+  test("delayed: só consulta perto do fim do atraso e usa o fill do WebSocket (sem REST de trades)", async () => {
+    delaySec = 0.4;
+    post = async () => ({ ok: true, orderId: HASH, status: "delayed", makingAmount: "0", takingAmount: "0" });
+    const t0 = performance.now();
+    let matchedAt = Infinity;
+    const lookups: number[] = [];
+    lookup = async () => {
+      lookups.push(performance.now() - t0);
+      return performance.now() >= matchedAt ? { status: "MATCHED", sizeMatched: "20", price: "0.5" } : { status: "delayed", sizeMatched: "0" };
+    };
+    setTimeout(() => {
+      matchedAt = performance.now();
+      feedUserEvent({
+        topic: "user",
+        type: "trade",
+        payload: { id: "t1", takerOrderId: HASH, status: "MATCHED", makerOrders: [{ assetId: "A", matchedAmount: "12", price: "0.45" }, { assetId: "A", matchedAmount: "8", price: "0.5" }] },
+      });
+    }, 430);
+    const r = await placeOrder(buy());
+    const ms = performance.now() - t0;
+    expect(r.state).toBe("enviada");
+    expect(r.filledShares).toBe(20);
+    expect(r.spent).toBeCloseTo(12 * 0.45 + 8 * 0.5, 6);
+    expect(r.phases?.via).toBe("ws");
+    expect(tradeReads).toBe(0);
+    expect(Math.min(...lookups)).toBeGreaterThan(250); // nada de consultas durante o atraso
+    expect(ms).toBeLessThan(520); // acordou pelo WebSocket, não pela próxima volta de consulta
   });
 
   test("resposta perdida, corretora confirma que recebeu e executou", async () => {

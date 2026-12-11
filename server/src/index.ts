@@ -9,7 +9,7 @@ import { clobRtt, DeskError, initSecure, secureStatus, startKeepWarm } from "./p
 import { listEvents, onEventsChanged, startEventsLoop } from "./markets";
 import { getAccount, onAccountChanged, refreshAccount, startAccountLoop } from "./account";
 import { getHolders } from "./holders";
-import { getOrderStatus, listPendingOrders, onOrderUpdate, placeOrder, recheckOrder, repostOrder, startWarmLoop, tokenBalance, warmMarket, type OrderRequest } from "./orders";
+import { feedUserEvent, getOrderStatus, listPendingOrders, onOrderUpdate, placeOrder, recheckOrder, repostOrder, startWarmLoop, tokenBalance, warmMarket, type OrderRequest } from "./orders";
 import { onUserEvent, startUserStream, userStreamUp } from "./userStream";
 import { cancel, getOpenOrders, onOpenOrdersChanged, startOpenOrdersLoop } from "./openOrders";
 import { getEntries, invalidateEntries } from "./trades";
@@ -60,6 +60,8 @@ const status = () => ({ ...secureStatus(), clobRttMs: Math.round(clobRtt), userS
 
 onEventsChanged((e) => broadcast("events", e));
 onAccountChanged((a) => broadcast("account", a));
+// Fills em tempo real também alimentam o acompanhamento das ordens (sem esperar a próxima consulta).
+onUserEvent(feedUserEvent);
 onUserEvent((e) => broadcast("user", e));
 onOpenOrdersChanged((o) => broadcast("orders", o));
 // Ciclo de vida de cada ordem (enviando → processando/verificando → enviada/falhou/travada), em tempo real.
