@@ -1,0 +1,67 @@
+/* Rodapé da mesa no formato do sistema antigo: Mercado / time | Odds | Custo | A ganhar | Atual / P&L | Cashout. */
+.entries { font-size: 11.5px; border-top: 1px solid var(--line); padding-top: 4px; }
+.ent-head { display: flex; align-items: baseline; gap: 6px; padding: 0 2px 3px; }
+.ent-head .section-title { padding: 0; font-size: 11px; }
+.ent-orders-head { margin-top: 8px; }
+.ent-empty { padding: 4px 2px 2px; }
+.ent-err { color: var(--warn); }
+
+.ent-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.ent-table th {
+  color: var(--text); font-weight: 600; text-align: left; padding: 3px 4px; font-size: 11px;
+  border-bottom: 1px solid var(--line); white-space: nowrap;
+}
+.ent-table td { text-align: left; padding: 5px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+/* larguras: mercado/time | odds | custo | a ganhar | atual/P&L | botão */
+.ent-table th:nth-child(1) { width: auto; }
+.ent-table th:nth-child(2) { width: 40px; }
+.ent-table th:nth-child(3) { width: 58px; }
+.ent-table th:nth-child(4) { width: 62px; }
+.ent-table th:nth-child(5) { width: 66px; }
+.ent-table th:last-child { width: 96px; }
+
+.ent-side { max-width: 0; line-height: 1.25; }
+.ent-mkt { color: var(--text); font-size: 11px; }
+.ent-team { font-weight: 700; text-transform: uppercase; font-size: 11.5px; }
+.ent-opp { color: var(--muted); font-size: 10.5px; }
+.ent-when { color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.ent-a .ent-team { color: var(--text); }
+.ent-b .ent-team { color: var(--text); }
+
+.ent-now { line-height: 1.3; }
+.ent-pl { font-size: 10.5px; }
+.entries .pos { color: var(--ok); }
+.entries .neg { color: #e0709a; }
+
+.ent-btn {
+  font-size: 11px; padding: 6px 4px; width: 100%; border-radius: var(--r);
+  background: var(--bg3); border: 1px solid var(--line); color: var(--text);
+}
+.ent-btn:hover:not(:disabled) { border-color: #46506a; }
+.ent-cancel { color: var(--bad); }
+
+/* Ordens abertas: Mercado / time | Odd | Valor pendente | Status | ✕ (um clique cancela). */
+.ent-orders th:nth-child(1) { width: auto; }
+.ent-orders th:nth-child(2) { width: 40px; }
+.ent-orders th:nth-child(3) { width: 96px; }
+.ent-orders th:nth-child(4) { width: 70px; }
+.ent-orders th:nth-child(5) { width: 30px; }
+.ent-sidetag { font-weight: 400; text-transform: none; color: var(--muted); font-size: 10.5px; }
+.ent-x-cell { text-align: right !important; }
+.ent-x {
+  width: 22px; height: 22px; padding: 0; border-radius: 5px; cursor: pointer; font-size: 11px; line-height: 1;
+  background: var(--bg3); border: 1px solid var(--line); color: var(--text);
+}
+.ent-x:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
+.ent-x:disabled { opacity: 0.5; cursor: default; }
+
+/* Cashout: botão + progresso (vendido / total / falta) na mesma célula. */
+.ent-co { vertical-align: middle; }
+.ent-btn.running { color: var(--muted); cursor: progress; }
+.ent-prog { margin-top: 3px; font-size: 10px; line-height: 1.25; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ent-prog.ok { color: var(--ok); }
+.ent-prog.bad { color: var(--bad); }
+.ent-prog.warn { color: var(--warn); }
+.ent-prog-bar { height: 3px; background: var(--bg3); border-radius: 2px; overflow: hidden; margin-bottom: 2px; }
+.ent-prog-bar i { display: block; height: 100%; background: currentColor; transition: width 0.2s; }
+.ent-prog:not(.ok):not(.bad):not(.warn) .ent-prog-bar i { background: var(--ok); }

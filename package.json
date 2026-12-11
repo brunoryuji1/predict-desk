@@ -7,7 +7,7 @@
     "dev": "cd server && bun --watch src/index.ts",
     "dev:web": "cd web && bun run dev",
     "build": "cd web && bun run build",
-    "typecheck": "cd server && bunx tsc --noEmit && cd ../web && bunx tsc --noEmit",
+    "typecheck": "cd server && bun x tsc --noEmit && cd ../web && bun x tsc --noEmit",
     "mock": "bun scripts/mock.ts"
   }
 }
