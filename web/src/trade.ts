@@ -135,15 +135,15 @@ export function serverTime(r: OrderResult): string {
  * Compra a mercado ao vivo: o aviso nasce em "enviando…" no clique e vai sendo atualizado
  * (executada com preço e latência → casada → minerada → confirmada, ou falhou na rede).
  */
-function trackBuy(label: string, r: OrderResult, t0: number, lt: Live, retry?: () => void) {
+function trackBuy(label: string, r: OrderResult, t0: number, lt: Live, retry?: () => void, clicked?: number) {
   const total = Math.round(performance.now() - t0);
   const filled = r.filledShares ?? 0;
   if (filled <= 0) {
-    lt.update("info", `${label}: nada executado`, `Sem liquidez até o preço limite (${r.status}) · ${total} ms`, retry ? [{ label: "Tentar de novo", primary: true, run: () => (lt.close(), retry()) }] : undefined);
+    lt.update("info", `${label}: nada executado`, `Sem liquidez até ${clicked != null ? `${fOdd(clicked)} (ou 1 tick pior)` : "o preço limite"} (${r.status}) · ${total} ms`, retry ? [{ label: "Tentar de novo", primary: true, run: () => (lt.close(), retry()) }] : undefined);
     return lt.done(retry ? 12_000 : 5000);
   }
   const head = `${label}: ${fUsd(filled)} sh @ ${r.avgPrice ? fOdd(r.avgPrice) : "—"}`;
-  const body = () => `$${fUsd(r.spent ?? 0)} · ${total} ms (${serverTime(r)}) · ${r.orderId ? chainSummary([r.orderId]) : r.status}`;
+  const body = () => `$${fUsd(r.spent ?? 0)}${slipNote(clicked, r.avgPrice)} · ${total} ms (${serverTime(r)}) · ${r.orderId ? chainSummary([r.orderId]) : r.status}`;
   lt.update("ok", head, body());
   if (!r.orderId) return lt.done(5000);
   const id = r.orderId;
@@ -164,11 +164,31 @@ function trackBuy(label: string, r: OrderResult, t0: number, lt: Live, retry?: (
   if (now === "CONFIRMED" || now === "FAILED") finish(now);
 }
 
-/** Compra `stake` USD aceitando até `limit` (ou melhor ask + slippage). */
+/** Odd clicada × odd média executada, para o aviso. */
+function slipNote(clicked: number | undefined, avg: number | undefined): string {
+  if (clicked == null || !avg) return "";
+  if (avg > clicked + 1e-6) return ` · clicou ${fOdd(clicked)}, saiu ${fOdd(avg)} (até 1 tick pior)`;
+  if (avg < clicked - 1e-6) return ` · clicou ${fOdd(clicked)}, saiu ${fOdd(avg)} (melhor)`;
+  return "";
+}
+
+/** Tolerância ao clicar numa odd: executa nela, em qualquer odd melhor, ou no máximo 1 tick pior. */
+const CLICK_TOLERANCE_TICKS = 1;
+
+/**
+ * Compra `stake` USD a mercado (FAK). Clique numa odd: aceita até essa odd + 1 tick pior (preço mais alto);
+ * odds melhores sempre executam. Sem odd clicada: melhor ask + slippage das preferências.
+ */
 export async function buy(assetId: string, outcome: string, tick: number, stake: number, limit?: number) {
   const book = untrack(() => useBook(assetId));
   const best = bestAsk(book);
-  const limitPrice = limit ?? (best != null ? Math.min(0.999, best + prefs.slippageTicks * tick) : null);
+  const decimals = Math.max(0, Math.round(-Math.log10(tick))) + 1;
+  const limitPrice =
+    limit != null
+      ? Math.min(0.999, Number((limit + CLICK_TOLERANCE_TICKS * tick).toFixed(decimals)))
+      : best != null
+        ? Math.min(0.999, best + prefs.slippageTicks * tick)
+        : null;
   if (!limitPrice) return toast("err", "Sem ofertas de venda neste lado");
   if (!(stake > 0)) return toast("err", "Defina o stake");
   if (prefs.confirmBigOrders > 0 && stake >= prefs.confirmBigOrders) {
@@ -199,7 +219,7 @@ export async function buy(assetId: string, outcome: string, tick: number, stake:
   mark(key, true);
   const t0 = performance.now();
   const label = `Compra ${outcome}`;
-  const lt = liveToast("info", `${label}: enviando…`, `$${fUsd(stake)} até ${fOdd(limitPrice)}`);
+  const lt = liveToast("info", `${label}: enviando…`, limit != null ? `$${fUsd(stake)} a ${fOdd(limit)} (aceita até ${fOdd(limitPrice)})` : `$${fUsd(stake)} até ${fOdd(limitPrice)}`);
   const retry = () => buy(assetId, outcome, tick, stake, limit);
   try {
     await sendTracked({
@@ -208,7 +228,7 @@ export async function buy(assetId: string, outcome: string, tick: number, stake:
       t0,
       retry,
       send: (clientId) => api.order({ clientId, assetId, side: "BUY", amount: stake, limitPrice, orderType: prefs.orderType }),
-      onSent: (r) => trackBuy(label, r, t0, lt, retry),
+      onSent: (r) => trackBuy(label, r, t0, lt, retry, limit),
     });
   } catch (e) {
     lt.update("err", `${label} falhou`, String((e as Error).message), [{ label: "Tentar de novo", primary: true, run: () => (lt.close(), retry()) }]);
